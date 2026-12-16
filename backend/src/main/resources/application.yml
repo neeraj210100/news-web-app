@@ -28,7 +28,10 @@ app:
   fetch-size: 20
 
   news:
-    default-provider: ${NEWS_PROVIDER:newsapi}
+    default-provider: ${NEWS_PROVIDER:newsdata}
+    newsdata:
+      api-key: ${NEWSDATA_KEY:}
+      language: ${NEWSDATA_LANG:en}
     newsapi:
       api-key: ${NEWSAPI_KEY:}
       country: ${NEWSAPI_COUNTRY:in}
