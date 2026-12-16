@@ -1,0 +1,52 @@
+server:
+  port: ${PORT:8080}
+
+spring:
+  datasource:
+    # Local default: file-based H2. In production set DB_URL to a JDBC Postgres URL.
+    url: ${DB_URL:jdbc:h2:file:./data/newsdb}
+    username: ${DB_USER:sa}
+    password: ${DB_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+app:
+  # Comma separated list of allowed frontend origins
+  cors-origins: ${CORS_ORIGINS:http://localhost:5173}
+  # How long a category is served from the DB before the news API is called again
+  cache-minutes: ${CACHE_MINUTES:30}
+  # Cap on AI calls per refresh, to control cost
+  max-summaries-per-refresh: ${MAX_SUMMARIES:10}
+  fetch-size: 20
+
+  news:
+    default-provider: ${NEWS_PROVIDER:newsapi}
+    newsapi:
+      api-key: ${NEWSAPI_KEY:}
+      country: ${NEWSAPI_COUNTRY:in}
+    gnews:
+      api-key: ${GNEWS_KEY:}
+      lang: ${GNEWS_LANG:en}
+
+  ai:
+    default-provider: ${AI_PROVIDER:gemini}
+    anthropic:
+      api-key: ${ANTHROPIC_API_KEY:}
+      model: ${ANTHROPIC_MODEL:claude-haiku-5-5}
+    openai:
+      api-key: ${OPENAI_API_KEY:}
+      model: ${OPENAI_MODEL:gpt-4o-mini}
+      # Any OpenAI-compatible endpoint works (Groq, OpenRouter, Together, ...)
+      base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
+    gemini:
+      api-key: ${GEMINI_API_KEY:}
+      model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+      base-url: https://generativelanguage.googleapis.com

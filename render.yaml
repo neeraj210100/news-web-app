@@ -1,0 +1,36 @@
+# Optional Render Blueprint: Dashboard > New > Blueprint > pick this repo.
+# Secrets marked sync:false are prompted for on first deploy.
+services:
+  - type: web
+    name: news-backend
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: NEWS_PROVIDER
+        value: newsapi
+      - key: AI_PROVIDER
+        value: anthropic
+      - key: NEWSAPI_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      # Optional extra providers
+      - key: GNEWS_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      # Your Cloudflare Pages URL, no trailing slash. Set after the frontend is deployed.
+      - key: CORS_ORIGINS
+        sync: false
+      # Persistent DB (see README). Without these the app uses an H2 file that is wiped on redeploy.
+      - key: DB_URL
+        sync: false
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
