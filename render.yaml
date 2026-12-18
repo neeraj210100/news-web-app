@@ -18,6 +18,8 @@ services:
       - key: ANTHROPIC_API_KEY
         sync: false
       # Optional extra providers
+      - key: NEWSDATA_KEY
+        sync: false
       - key: GNEWS_KEY
         sync: false
       - key: OPENAI_API_KEY

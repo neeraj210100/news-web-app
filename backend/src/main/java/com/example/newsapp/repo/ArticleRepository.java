@@ -10,7 +10,8 @@ import com.example.newsapp.model.Article;
 
 public interface ArticleRepository extends JpaRepository<Article, Long> {
 
-    List<Article> findByCategoryOrderByPublishedAtDesc(String category, Pageable pageable);
+    List<Article> findByCategoryAndCountryAndLanguageOrderByPublishedAtDesc(
+            String category, String country, String language, Pageable pageable);
 
-    List<Article> findByUrlIn(Collection<String> urls);
+    List<Article> findByUrlInAndCountryAndLanguage(Collection<String> urls, String country, String language);
 }

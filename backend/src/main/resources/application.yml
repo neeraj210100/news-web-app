@@ -21,18 +21,18 @@ app:
   # Cap on AI calls per refresh, to control cost
   max-summaries-per-refresh: ${MAX_SUMMARIES:10}
   fetch-size: 20
+  # Used when the client sends no country / language (lower-case ISO codes)
+  default-country: ${DEFAULT_COUNTRY:us}
+  default-language: ${DEFAULT_LANGUAGE:en}
 
   news:
     default-provider: ${NEWS_PROVIDER:newsdata}
-    newsdata:
-      api-key: ${NEWSDATA_KEY:}
-      language: ${NEWSDATA_LANG:en}
     newsapi:
       api-key: ${NEWSAPI_KEY:}
-      country: ${NEWSAPI_COUNTRY:in}
+    newsdata:
+      api-key: ${NEWSDATA_KEY:}
     gnews:
       api-key: ${GNEWS_KEY:}
-      lang: ${GNEWS_LANG:en}
 
   ai:
     default-provider: ${AI_PROVIDER:gemini}

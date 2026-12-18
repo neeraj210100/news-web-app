@@ -24,14 +24,11 @@ public class NewsDataProvider implements NewsProvider {
 
     private final RestClient http;
     private final String apiKey;
-    private final String language;
 
     public NewsDataProvider(RestClient http,
-                            @Value("${app.news.newsdata.api-key:}") String apiKey,
-                            @Value("${app.news.newsdata.language:en}") String language) {
+                            @Value("${app.news.newsdata.api-key:}") String apiKey) {
         this.http = http;
         this.apiKey = apiKey;
-        this.language = language;
     }
 
     @Override public String id() { return "newsdata"; }
@@ -39,12 +36,13 @@ public class NewsDataProvider implements NewsProvider {
     @Override public boolean isConfigured() { return apiKey != null && !apiKey.isBlank(); }
 
     @Override
-    public List<RawArticle> fetchTopHeadlines(String category, int limit) {
+    public List<RawArticle> fetchTopHeadlines(String category, String country, String language, int limit) {
         // NewsData has no "general" category; its equivalent is "top".
         String cat = "general".equals(category) ? "top" : category;
         URI uri = UriComponentsBuilder.fromUriString("https://newsdata.io/api/1/latest")
                 .queryParam("apikey", apiKey)
                 .queryParam("category", cat)
+                .queryParam("country", country)
                 .queryParam("language", language)
                 .build().toUri();
         JsonNode root;

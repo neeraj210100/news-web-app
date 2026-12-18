@@ -12,6 +12,9 @@ public interface AiSummarizer {
 
     String keyHint();
 
-    /** Returns a short, plain-text summary of the article. */
-    String summarize(String title, String text);
+    /**
+     * Returns a short, plain-text summary of the article, written in {@code languageName}
+     * (English name, e.g. "Hindi").
+     */
+    String summarize(String title, String text, String languageName);
 }

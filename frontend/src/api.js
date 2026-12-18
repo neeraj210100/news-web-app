@@ -20,5 +20,5 @@ async function get(path, params = {}, signal) {
 
 export const fetchMeta = (signal) => get('/api/meta', {}, signal);
 
-export const fetchNews = ({ category, newsProvider, aiProvider, refresh }, signal) =>
-  get('/api/news', { category, newsProvider, aiProvider, refresh: refresh ? 'true' : undefined }, signal);
+export const fetchNews = ({ category, country, language, refresh }, signal) =>
+  get('/api/news', { category, country, language, refresh: refresh ? 'true' : undefined }, signal);

@@ -15,7 +15,8 @@ import jakarta.persistence.UniqueConstraint;
  */
 @Entity
 @Table(name = "articles",
-        uniqueConstraints = @UniqueConstraint(name = "uk_article_url", columnNames = "url"))
+        uniqueConstraints = @UniqueConstraint(name = "uk_article_url_segment",
+                columnNames = {"url", "country_code", "language_code"}))
 public class Article {
 
     @Id
@@ -42,6 +43,11 @@ public class Article {
     private String author;
     @Column(nullable = false, length = 50)
     private String category;
+    /** Edition this article was fetched for (lower-case ISO codes). */
+    @Column(name = "country_code", length = 8)
+    private String country;
+    @Column(name = "language_code", length = 8)
+    private String language;
     private Instant publishedAt;
 
     // ---- media ----
@@ -72,6 +78,10 @@ public class Article {
     public void setAuthor(String author) { this.author = author; }
     public String getCategory() { return category; }
     public void setCategory(String category) { this.category = category; }
+    public String getCountry() { return country; }
+    public void setCountry(String country) { this.country = country; }
+    public String getLanguage() { return language; }
+    public void setLanguage(String language) { this.language = language; }
     public Instant getPublishedAt() { return publishedAt; }
     public void setPublishedAt(Instant publishedAt) { this.publishedAt = publishedAt; }
     public String getImageUrl() { return imageUrl; }

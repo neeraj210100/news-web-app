@@ -1,28 +1,56 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchMeta, fetchNews } from './api.js';
 import ArticleCard from './components/ArticleCard.jsx';
+import ThemePicker from './components/ThemePicker.jsx';
+import { CATEGORY_STYLE, categoryLabel, countryLabel, countryName, detectDefaults, languageLabel } from './lib/labels.js';
+import { usePrefs } from './lib/prefs.js';
+import { DEFAULT_THEME, readableOn } from './lib/themes.js';
 
-const label = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const FALLBACK_CATEGORIES = Object.keys(CATEGORY_STYLE);
 
 export default function App() {
+  const [prefs, updatePrefs] = usePrefs();
   const [meta, setMeta] = useState(null);
+  const [metaError, setMetaError] = useState(null);
   const [category, setCategory] = useState('general');
-  const [newsProvider, setNewsProvider] = useState('');
-  const [aiProvider, setAiProvider] = useState('');
   const [articles, setArticles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const abortRef = useRef(null);
 
-  // Load categories + providers once. The backend may be asleep on a free host, so retry once.
+  // ---- theme: apply saved theme + custom colours to <html> ----
   useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = prefs.theme || DEFAULT_THEME;
+    const set = (name, value) => (value ? root.style.setProperty(name, value) : root.style.removeProperty(name));
+    set('--accent', prefs.accent);
+    set('--on-accent', prefs.accent && readableOn(prefs.accent));
+    set('--bg', prefs.bg);
+    set('--on-bg', prefs.bg && readableOn(prefs.bg));
+  }, [prefs.theme, prefs.accent, prefs.bg]);
+
+  // ---- meta (categories, countries, languages). Retries once: free hosts may be asleep. ----
+  const loadMeta = useCallback(() => {
     const ctrl = new AbortController();
+    setMetaError(null);
     fetchMeta(ctrl.signal)
-      .catch(() => fetchMeta(ctrl.signal))
+      .catch((e) => (e.name === 'AbortError' ? Promise.reject(e) : fetchMeta(ctrl.signal)))
       .then(setMeta)
-      .catch((e) => e.name !== 'AbortError' && setError(e.message));
+      .catch((e) => e.name !== 'AbortError' && setMetaError(e.message));
     return () => ctrl.abort();
   }, []);
+
+  useEffect(() => loadMeta(), [loadMeta]);
+
+  // ---- effective country / language: saved choice, else from the browser locale ----
+  const defaults = useMemo(() => (meta ? detectDefaults(meta) : null), [meta]);
+  const country = meta && meta.countries.includes(prefs.country) ? prefs.country : defaults?.country;
+  const language = meta && meta.languages.includes(prefs.language) ? prefs.language : defaults?.language;
+
+  const countryOptions = useMemo(
+    () => (meta ? [...meta.countries].sort((a, b) => countryName(a).localeCompare(countryName(b))) : []),
+    [meta]
+  );
 
   const load = useCallback(
     async (refresh = false) => {
@@ -32,8 +60,7 @@ export default function App() {
       setLoading(true);
       setError(null);
       try {
-        const data = await fetchNews({ category, newsProvider, aiProvider, refresh }, ctrl.signal);
-        setArticles(data);
+        setArticles(await fetchNews({ category, country, language, refresh }, ctrl.signal));
       } catch (e) {
         if (e.name === 'AbortError') return;
         setArticles([]);
@@ -42,82 +69,105 @@ export default function App() {
         if (abortRef.current === ctrl) setLoading(false);
       }
     },
-    [category, newsProvider, aiProvider]
+    [category, country, language]
   );
 
   useEffect(() => {
+    if (!country || !language) return undefined; // wait until meta is known
     load(false);
     return () => abortRef.current?.abort();
-  }, [load]);
+  }, [load, country, language]);
 
-  const configured = (list) => (list || []).filter((p) => p.configured);
+  const showSkeleton = (loading && articles.length === 0 && !error) || (!meta && !metaError);
 
   return (
     <div className="app">
-      <header className="header">
-        <div>
+      <header className="masthead">
+        <div className="brand">
+          <p className="eyebrow">Greetings from</p>
           <h1>Briefly</h1>
-          <p className="tagline">Top headlines, summarised by AI</p>
+          <p className="tagline">Postcards from the news, in a few lines each.</p>
         </div>
+
         <div className="controls">
-          <label>
-            News source
-            <select value={newsProvider} onChange={(e) => setNewsProvider(e.target.value)}>
-              <option value="">Default{meta ? ` (${meta.defaultNewsProvider})` : ''}</option>
-              {configured(meta?.newsProviders).map((p) => (
-                <option key={p.id} value={p.id}>{p.id}</option>
+          <label className="field">
+            <span>Country</span>
+            <select
+              value={country || ''}
+              disabled={!meta}
+              onChange={(e) => updatePrefs({ country: e.target.value })}
+            >
+              {!meta && <option value="">Loading…</option>}
+              {countryOptions.map((c) => (
+                <option key={c} value={c}>{countryLabel(c)}</option>
               ))}
             </select>
           </label>
-          <label>
-            AI model
-            <select value={aiProvider} onChange={(e) => setAiProvider(e.target.value)}>
-              <option value="">Default{meta ? ` (${meta.defaultAiProvider})` : ''}</option>
-              {configured(meta?.aiProviders).map((p) => (
-                <option key={p.id} value={p.id}>{p.id}</option>
+          <label className="field">
+            <span>Language</span>
+            <select
+              value={language || ''}
+              disabled={!meta}
+              onChange={(e) => updatePrefs({ language: e.target.value })}
+            >
+              {!meta && <option value="">Loading…</option>}
+              {(meta?.languages || []).map((l) => (
+                <option key={l} value={l}>{languageLabel(l)}</option>
               ))}
             </select>
           </label>
-          <button className="refresh" onClick={() => load(true)} disabled={loading}>
-            {loading ? 'Loading…' : 'Refresh'}
+          <button type="button" className="btn primary" onClick={() => load(true)} disabled={loading || !meta}>
+            {loading ? 'Delivering…' : 'Refresh'}
           </button>
+          <ThemePicker prefs={{ ...prefs, theme: prefs.theme || DEFAULT_THEME }} onChange={updatePrefs} />
         </div>
       </header>
 
+      <div className="airmail-rule" aria-hidden="true" />
+
       <nav className="tabs" aria-label="Categories">
-        {(meta?.categories || ['general']).map((c) => (
+        {(meta?.categories || FALLBACK_CATEGORIES).map((c) => (
           <button
             key={c}
+            type="button"
             className={c === category ? 'tab active' : 'tab'}
+            aria-pressed={c === category}
             onClick={() => setCategory(c)}
           >
-            {label(c)}
+            <span aria-hidden="true">{(CATEGORY_STYLE[c] || CATEGORY_STYLE.general).emoji}</span> {categoryLabel(c)}
           </button>
         ))}
       </nav>
 
       <main>
-        {error && (
-          <div className="error" role="alert">
-            <strong>Couldn't load news.</strong> {error}
-            <button onClick={() => load(false)}>Try again</button>
+        {(error || metaError) && (
+          <div className="notice" role="alert">
+            <p className="notice-stamp" aria-hidden="true">Return to sender</p>
+            <p><strong>We couldn't deliver the news.</strong> {error || metaError}</p>
+            <button type="button" className="btn" onClick={() => (metaError ? loadMeta() : load(false))}>
+              Try again
+            </button>
           </div>
         )}
 
-        {loading && articles.length === 0 && !error && (
-          <div className="grid">
+        {showSkeleton && !metaError && (
+          <div className="grid" aria-busy="true" aria-label="Loading news">
             {Array.from({ length: 6 }).map((_, i) => <div key={i} className="card skeleton" />)}
           </div>
         )}
 
-        {!loading && !error && articles.length === 0 && (
-          <p className="empty">No articles for this category yet.</p>
+        {meta && !loading && !error && articles.length === 0 && (
+          <p className="empty">No postcards for this category yet. Try Refresh, or another country.</p>
         )}
 
         <div className={loading ? 'grid dimmed' : 'grid'}>
           {articles.map((a) => <ArticleCard key={a.id} article={a} />)}
         </div>
       </main>
+
+      <footer className="footer">
+        Summaries are AI-generated and may contain mistakes. Open the full story for the details.
+      </footer>
     </div>
   );
 }

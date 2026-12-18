@@ -18,14 +18,11 @@ public class NewsApiProvider implements NewsProvider {
 
     private final RestClient http;
     private final String apiKey;
-    private final String country;
 
     public NewsApiProvider(RestClient http,
-                           @Value("${app.news.newsapi.api-key:}") String apiKey,
-                           @Value("${app.news.newsapi.country:us}") String country) {
+                           @Value("${app.news.newsapi.api-key:}") String apiKey) {
         this.http = http;
         this.apiKey = apiKey;
-        this.country = country;
     }
 
     @Override public String id() { return "newsapi"; }
@@ -33,8 +30,9 @@ public class NewsApiProvider implements NewsProvider {
     @Override public boolean isConfigured() { return apiKey != null && !apiKey.isBlank(); }
 
     @Override
-    public List<RawArticle> fetchTopHeadlines(String category, int limit) {
-        URI uri = UriComponentsBuilder.fromUriString("https://newsdata.io/api/2/news")
+    public List<RawArticle> fetchTopHeadlines(String category, String country, String language, int limit) {
+        // NewsAPI's top-headlines endpoint filters by country only; language is not supported there.
+        URI uri = UriComponentsBuilder.fromUriString("https://newsapi.org/v2/top-headlines")
                 .queryParam("category", category)
                 .queryParam("country", country)
                 .queryParam("pageSize", Math.min(limit, 100))

@@ -20,19 +20,26 @@ public class NewsController {
         this.service = service;
     }
 
-    /** Categories, available providers and defaults — drives the frontend selectors. */
+    /** Categories, countries, languages and defaults — drives the frontend selectors. */
     @GetMapping("/meta")
     public NewsService.Meta meta() {
         return service.meta();
     }
 
+    /**
+     * All parameters are optional. {@code newsProvider} / {@code aiProvider} override the server
+     * defaults (NEWS_PROVIDER / AI_PROVIDER) and are not exposed in the UI.
+     */
     @GetMapping("/news")
     public List<ArticleDto> news(
             @RequestParam(defaultValue = "general") String category,
+            @RequestParam(required = false) String country,
+            @RequestParam(required = false) String language,
             @RequestParam(required = false) String newsProvider,
             @RequestParam(required = false) String aiProvider,
             @RequestParam(defaultValue = "false") boolean refresh,
             @RequestParam(defaultValue = "20") int limit) {
-        return service.getNews(category, newsProvider, aiProvider, refresh, Math.max(1, Math.min(limit, 50)));
+        return service.getNews(category, country, language, newsProvider, aiProvider, refresh,
+                Math.max(1, Math.min(limit, 50)));
     }
 }

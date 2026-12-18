@@ -1,4 +1,8 @@
 import { useState } from 'react';
+import { CATEGORY_STYLE } from '../lib/labels.js';
+
+// Scripts where the handwriting font has glyphs; other scripts use a clean system font.
+const LATIN = new Set(['en', 'es', 'fr', 'de', 'it', 'pt', 'nl']);
 
 function timeAgo(iso) {
   if (!iso) return '';
@@ -9,31 +13,68 @@ function timeAgo(iso) {
   return `${Math.round(hrs / 24)}d ago`;
 }
 
+function Postmark({ iso }) {
+  const d = iso ? new Date(iso) : new Date();
+  const day = d.toLocaleDateString('en', { day: '2-digit', month: 'short' }).toUpperCase();
+  return (
+    <svg className="postmark" viewBox="0 0 150 70" aria-hidden="true">
+      <circle cx="35" cy="35" r="31" fill="none" stroke="currentColor" strokeWidth="2" />
+      <circle cx="35" cy="35" r="25" fill="none" stroke="currentColor" strokeWidth="1" />
+      <text x="35" y="33" textAnchor="middle" fontSize="11" fill="currentColor">{day}</text>
+      <text x="35" y="46" textAnchor="middle" fontSize="11" fill="currentColor">{d.getFullYear()}</text>
+      {[16, 28, 40, 52].map((y) => (
+        <path key={y} d={`M72 ${y} q9 -7 18 0 t18 0 t18 0 t18 0`} fill="none" stroke="currentColor" strokeWidth="2" />
+      ))}
+    </svg>
+  );
+}
+
 export default function ArticleCard({ article }) {
   const [imgOk, setImgOk] = useState(Boolean(article.imageUrl));
-  const { title, summary, url, imageUrl, sourceName, publishedAt, aiProvider } = article;
+  const { title, summary, url, imageUrl, sourceName, publishedAt, aiProvider, category, language } = article;
+  const style = CATEGORY_STYLE[category] || CATEGORY_STYLE.general;
+  const handwritten = aiProvider !== 'fallback' && LATIN.has(language);
 
   return (
     <article className="card">
-      {imgOk && (
-        <img
-          src={imageUrl}
-          alt=""
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setImgOk(false)}
-        />
-      )}
-      <div className="card-body">
-        <div className="meta">
-          <span>{sourceName || 'Unknown source'}</span>
-          <span>{timeAgo(publishedAt)}</span>
+      <div className="card-inner">
+        <div className="photo">
+          {imgOk ? (
+            <img
+              src={imageUrl}
+              alt=""
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onError={() => setImgOk(false)}
+            />
+          ) : (
+            <div className="photo-fallback" aria-hidden="true">{style.emoji}</div>
+          )}
         </div>
-        <h2>{title}</h2>
-        {summary && <p className="summary">{summary}</p>}
-        <div className="card-foot">
-          <a href={url} target="_blank" rel="noopener noreferrer">Read full story →</a>
-          {aiProvider && aiProvider !== 'fallback' && <span className="badge">AI · {aiProvider}</span>}
+
+        <div className="stamp" aria-hidden="true">
+          <span className="stamp-emoji">{style.emoji}</span>
+          <span className="stamp-label">{style.stamp}</span>
+        </div>
+        <Postmark iso={publishedAt} />
+
+        <div className="message">
+          <div className="meta">
+            <span>From: {sourceName || 'Unknown'}</span>
+            <time dateTime={publishedAt || undefined} title={publishedAt ? new Date(publishedAt).toLocaleString() : ''}>
+              {timeAgo(publishedAt)}
+            </time>
+          </div>
+          <h2>{title}</h2>
+          {summary && (
+            <p className={handwritten ? 'summary handwritten' : 'summary'} lang={aiProvider !== 'fallback' ? language : undefined}>
+              {summary}
+            </p>
+          )}
+          <div className="card-foot">
+            <a href={url} target="_blank" rel="noopener noreferrer">Read the full story →</a>
+            {aiProvider && aiProvider !== 'fallback' && <span className="badge">✎ AI summary</span>}
+          </div>
         </div>
       </div>
     </article>

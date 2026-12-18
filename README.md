@@ -8,25 +8,37 @@ React (Cloudflare Pages) ──► Spring Boot (Render) ──► News API (News
                                    └► H2 (local) or Postgres (prod)
 ```
 
+## UI
+
+News is shown as postcards (air-mail border, stamp, postmark, address block). The **Colours** button switches between 5 themes (Classic, Ocean, Sunset, Forest, Midnight) and lets you pick your own stamp/button and air-mail stripe colours. The choice is saved in the browser; first-time visitors with a dark OS setting start on Midnight. Themes live in `frontend/src/theme.js`.
+
 ## How it works
 
-1. `GET /api/news?category=technology` checks when that category was last refreshed.
+1. `GET /api/news?category=technology&country=in&language=hi` checks when that *edition* (category + country + language) was last refreshed.
 2. If it is older than `CACHE_MINUTES` (default 30), the news provider is called.
-3. Only articles whose URL is not already in the DB are summarised (max `MAX_SUMMARIES` per refresh, newest first, 4 in parallel), then saved.
+3. Only articles not already stored for that edition are summarised **in the chosen language** (max `MAX_SUMMARIES` per refresh, newest first, 4 in parallel), then saved.
 4. If the AI call fails or no AI key is set, the article is stored with a trimmed description (`aiProvider = "fallback"`) so the feed still works.
 5. If the news API is down, stored articles are served.
 
-Stored per article: url, title, description, summary, source, author, category, publishedAt, **imageUrl** (media), which news/AI provider produced it, fetchedAt.
+Stored per article: url, title, description, summary, source, author, category, country, language, publishedAt, **imageUrl** (media), which news/AI provider produced it, fetchedAt.
+
+### UI
+
+- **Postcard design:** every story is an air-mail postcard with a photo, a category stamp, a postmark, and the summary on ruled paper. A missing or broken image falls back to a patterned card.
+- **Country and language dropdowns** replace the old provider selectors. Defaults come from the browser locale (e.g. `en-IN` → India / English) and are remembered. News provider and AI model are chosen on the server with `NEWS_PROVIDER` and `AI_PROVIDER`.
+- **Colours button:** six themes (Vintage, Ocean, Sunset, Forest, Lavender, Midnight) plus custom accent and background colour pickers. Text colours adjust automatically for contrast. Choices are saved in the browser.
 
 ### API
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/meta` | Categories, providers (and whether each has a key), defaults |
-| `GET /api/news?category=&newsProvider=&aiProvider=&refresh=&limit=` | Articles for a category. All params optional |
+| `GET /api/meta` | Categories, countries, languages, defaults, providers (and whether each has a key) |
+| `GET /api/news?category=&country=&language=&refresh=&limit=` | Articles for an edition. All params optional; `newsProvider` / `aiProvider` can override the server defaults |
 | `GET /actuator/health` | Health check |
 
-Categories: general, business, technology, science, health, sports, entertainment.
+Categories: general, business, technology, science, health, sports, entertainment. Countries and languages are lower-case ISO codes (`in`, `hi`); the lists live in `NewsService.java`.
+
+**Provider support differs:** NewsAPI filters by country only (language is applied to the summary, not the source), while GNews and NewsData filter by both. Not every provider covers every country (for example NewsAPI has no Spain); an unsupported pick comes back as a 502 with the provider's message.
 
 ## Run locally
 
@@ -51,9 +63,10 @@ Local data is stored in `backend/data/` (H2 file DB). `mvn test` runs an end-to-
 
 | Var | Default | Notes |
 |---|---|---|
-| `NEWS_PROVIDER` | `newsapi` | `newsapi` or `gnews` |
+| `NEWS_PROVIDER` | `newsapi` | `newsapi`, `newsdata` or `gnews` |
 | `AI_PROVIDER` | `anthropic` | `anthropic`, `openai` or `gemini` |
-| `NEWSAPI_KEY`, `GNEWS_KEY` | – | News API keys |
+| `NEWSAPI_KEY`, `NEWSDATA_KEY`, `GNEWS_KEY` | – | News API keys |
+| `DEFAULT_COUNTRY`, `DEFAULT_LANGUAGE` | `us`, `en` | Used when a request names none |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | – | GenAI keys |
 | `ANTHROPIC_MODEL`, `OPENAI_MODEL`, `GEMINI_MODEL` | see `application.yml` | Change model without code changes. Check the model name is valid for your account |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Point at Groq, OpenRouter, Ollama, etc. |
@@ -134,4 +147,5 @@ On Render, set `CORS_ORIGINS` to your Pages URL, e.g. `https://briefly.pages.dev
 | Empty page, requests go to `localhost:8080` | `VITE_API_BASE_URL` not set at build time; set it and redeploy |
 | 502 with provider message | News API rate limit or bad key. NewsAPI's free plan is development-only, and plan terms change, so check them before launching publicly |
 | Summaries look like plain descriptions | AI key missing/invalid or model name wrong — check Render logs for `AI summary failed` |
+| New country/language shows nothing after upgrading an older local copy | Old H2 rows have no country/language. Stop the app and delete `backend/data/` |
 | Articles vanish after redeploy | You are on the H2 file DB; configure Postgres as above |
