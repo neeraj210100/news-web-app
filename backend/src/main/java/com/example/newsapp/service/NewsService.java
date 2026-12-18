@@ -7,6 +7,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -39,9 +40,20 @@ public class NewsService {
     public static final Set<String> CATEGORIES = new LinkedHashSet<>(
             List.of("general", "business", "technology", "science", "health", "sports", "entertainment"));
 
+    /** Editions offered in the UI. Not every news provider supports every country. */
+    public static final Set<String> COUNTRIES = new LinkedHashSet<>(
+            List.of("us", "gb", "in", "au", "ca", "ie", "sg", "nz", "za", "de", "fr", "it", "es", "nl",
+                    "se", "no", "ch", "pt", "jp", "br", "mx", "ae"));
+
+    /** Summary languages offered in the UI. */
+    public static final Set<String> LANGUAGES = new LinkedHashSet<>(
+            List.of("en", "hi", "ta", "te", "ml", "mr", "es", "fr", "de", "it", "pt", "nl", "ru", "ja", "zh", "ar"));
+
     public record ProviderInfo(String id, boolean configured) {}
 
-    public record Meta(List<String> categories, List<ProviderInfo> newsProviders, List<ProviderInfo> aiProviders,
+    public record Meta(List<String> categories, List<String> countries, List<String> languages,
+                       String defaultCountry, String defaultLanguage,
+                       List<ProviderInfo> newsProviders, List<ProviderInfo> aiProviders,
                        String defaultNewsProvider, String defaultAiProvider) {}
 
     private final ArticleRepository repo;
@@ -50,6 +62,8 @@ public class NewsService {
     private final ExecutorService executor;
     private final String defaultNews;
     private final String defaultAi;
+    private final String defaultCountry;
+    private final String defaultLanguage;
     private final Duration cacheTtl;
     private final int maxSummaries;
     private final int fetchSize;
@@ -63,6 +77,8 @@ public class NewsService {
                        ExecutorService summaryExecutor,
                        @Value("${app.news.default-provider}") String defaultNews,
                        @Value("${app.ai.default-provider}") String defaultAi,
+                       @Value("${app.default-country}") String defaultCountry,
+                       @Value("${app.default-language}") String defaultLanguage,
                        @Value("${app.cache-minutes}") long cacheMinutes,
                        @Value("${app.max-summaries-per-refresh}") int maxSummaries,
                        @Value("${app.fetch-size}") int fetchSize) {
@@ -72,13 +88,16 @@ public class NewsService {
         this.executor = summaryExecutor;
         this.defaultNews = defaultNews;
         this.defaultAi = defaultAi;
+        this.defaultCountry = defaultCountry.toLowerCase();
+        this.defaultLanguage = defaultLanguage.toLowerCase();
         this.cacheTtl = Duration.ofMinutes(cacheMinutes);
         this.maxSummaries = maxSummaries;
         this.fetchSize = fetchSize;
     }
 
     public Meta meta() {
-        return new Meta(List.copyOf(CATEGORIES),
+        return new Meta(List.copyOf(CATEGORIES), List.copyOf(COUNTRIES), List.copyOf(LANGUAGES),
+                defaultCountry, defaultLanguage,
                 newsProviders.values().stream().map(p -> new ProviderInfo(p.id(), p.isConfigured())).sorted(byId()).toList(),
                 aiProviders.values().stream().map(p -> new ProviderInfo(p.id(), p.isConfigured())).sorted(byId()).toList(),
                 defaultNews, defaultAi);
@@ -89,61 +108,75 @@ public class NewsService {
     }
 
     /**
-     * Returns stored articles for a category. If the category has not been refreshed recently
-     * (or {@code refresh} is set) the news API is called first and new articles are summarised
-     * and stored. Already-stored articles are never re-summarised.
+     * Returns stored articles for a category / country / language. If that edition has not been
+     * refreshed recently (or {@code refresh} is set) the news API is called first and new articles
+     * are summarised (in the chosen language) and stored. Stored articles are never re-summarised.
      */
-    public List<ArticleDto> getNews(String category, String newsId, String aiId, boolean refresh, int limit) {
-        String cat = category == null || category.isBlank() ? "general" : category.toLowerCase();
-        if (!CATEGORIES.contains(cat)) {
-            throw new IllegalArgumentException("Unknown category '" + category + "'. Use one of " + CATEGORIES);
-        }
+    public List<ArticleDto> getNews(String category, String country, String language,
+                                    String newsId, String aiId, boolean refresh, int limit) {
+        String cat = require(category, "general", CATEGORIES, "category");
+        String ctry = require(country, defaultCountry, COUNTRIES, "country");
+        String lang = require(language, defaultLanguage, LANGUAGES, "language");
         NewsProvider news = pickNews(newsId);
         AiSummarizer ai = pickAi(aiId);
 
-        String key = cat + "|" + news.id();
+        String key = cat + "|" + ctry + "|" + lang + "|" + news.id();
         ReentrantLock lock = locks.computeIfAbsent(key, k -> new ReentrantLock());
-        lock.lock(); // one refresh per category at a time, so concurrent users don't pay twice
+        lock.lock(); // one refresh per edition at a time, so concurrent users don't pay twice
         try {
             Instant last = lastRefresh.get(key);
             boolean stale = refresh || last == null || last.plus(cacheTtl).isBefore(Instant.now());
             if (stale) {
                 try {
-                    refresh(cat, news, ai);
+                    refresh(cat, ctry, lang, news, ai);
                     lastRefresh.put(key, Instant.now());
                 } catch (ProviderException e) {
                     // Serve what we already have if the upstream is down.
-                    if (repo.findByCategoryOrderByPublishedAtDesc(cat, PageRequest.of(0, 1)).isEmpty()) throw e;
+                    if (stored(cat, ctry, lang, 1).isEmpty()) throw e;
                     log.warn("Refresh failed for {}, serving stored articles: {}", key, e.getMessage());
                 }
             }
         } finally {
             lock.unlock();
         }
-        return repo.findByCategoryOrderByPublishedAtDesc(cat, PageRequest.of(0, limit))
-                .stream().map(ArticleDto::from).toList();
+        return stored(cat, ctry, lang, limit).stream().map(ArticleDto::from).toList();
     }
 
-    private void refresh(String cat, NewsProvider news, AiSummarizer ai) {
-        List<RawArticle> raw = news.fetchTopHeadlines(cat, fetchSize);
+    private List<Article> stored(String cat, String country, String lang, int limit) {
+        return repo.findByCategoryAndCountryAndLanguageOrderByPublishedAtDesc(cat, country, lang, PageRequest.of(0, limit));
+    }
+
+    private static String require(String value, String fallback, Set<String> allowed, String what) {
+        String v = value == null || value.isBlank() ? fallback : value.trim().toLowerCase();
+        if (!allowed.contains(v)) {
+            throw new IllegalArgumentException("Unknown " + what + " '" + value + "'. Use one of " + allowed);
+        }
+        return v;
+    }
+
+    private void refresh(String cat, String country, String lang, NewsProvider news, AiSummarizer ai) {
+        List<RawArticle> raw = news.fetchTopHeadlines(cat, country, lang, fetchSize);
 
         Map<String, RawArticle> byUrl = new LinkedHashMap<>();
         for (RawArticle r : raw) if (r.url().length() <= 1024) byUrl.putIfAbsent(r.url(), r);
         if (byUrl.isEmpty()) return;
 
-        Set<String> known = repo.findByUrlIn(byUrl.keySet()).stream().map(Article::getUrl).collect(Collectors.toSet());
+        Set<String> known = repo.findByUrlInAndCountryAndLanguage(byUrl.keySet(), country, lang)
+                .stream().map(Article::getUrl).collect(Collectors.toSet());
         List<RawArticle> fresh = byUrl.values().stream()
                 .filter(r -> !known.contains(r.url()))
                 .sorted(Comparator.comparing(RawArticle::publishedAt, Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
         if (fresh.isEmpty()) return;
 
+        String languageName = Locale.forLanguageTag(lang).getDisplayLanguage(Locale.ENGLISH);
+
         // Summarise the newest articles in parallel (capped to control cost).
         List<CompletableFuture<String>> summaries = new ArrayList<>();
         for (int i = 0; i < fresh.size(); i++) {
             RawArticle r = fresh.get(i);
             if (ai != null && i < maxSummaries) {
-                summaries.add(CompletableFuture.supplyAsync(() -> summarizeSafely(ai, r), executor));
+                summaries.add(CompletableFuture.supplyAsync(() -> summarizeSafely(ai, r, languageName), executor));
             } else {
                 summaries.add(CompletableFuture.completedFuture(null));
             }
@@ -162,6 +195,8 @@ public class NewsService {
             a.setSourceName(cut(r.sourceName(), 255));
             a.setAuthor(cut(r.author(), 255));
             a.setCategory(cat);
+            a.setCountry(country);
+            a.setLanguage(lang);
             a.setPublishedAt(r.publishedAt());
             a.setImageUrl(r.imageUrl() != null && r.imageUrl().length() <= 1024 ? r.imageUrl() : null);
             a.setNewsProvider(news.id());
@@ -172,15 +207,15 @@ public class NewsService {
                 log.debug("Article already stored: {}", r.url());
             }
         }
-        log.info("Stored {} new '{}' articles from {} (AI: {})", fresh.size(), cat, news.id(),
-                ai == null ? "none" : ai.id());
+        log.info("Stored {} new '{}' articles for {}/{} from {} (AI: {})", fresh.size(), cat, country, lang,
+                news.id(), ai == null ? "none" : ai.id());
     }
 
-    private String summarizeSafely(AiSummarizer ai, RawArticle r) {
+    private String summarizeSafely(AiSummarizer ai, RawArticle r, String languageName) {
         String text = joinText(r);
         if (text.isBlank()) return null;
         try {
-            return ai.summarize(r.title(), text);
+            return ai.summarize(r.title(), text, languageName);
         } catch (RuntimeException e) {
             log.warn("AI summary failed for '{}': {}", r.title(), e.getMessage());
             return null;

@@ -18,14 +18,11 @@ public class GNewsProvider implements NewsProvider {
 
     private final RestClient http;
     private final String apiKey;
-    private final String lang;
 
     public GNewsProvider(RestClient http,
-                         @Value("${app.news.gnews.api-key:}") String apiKey,
-                         @Value("${app.news.gnews.lang:en}") String lang) {
+                         @Value("${app.news.gnews.api-key:}") String apiKey) {
         this.http = http;
         this.apiKey = apiKey;
-        this.lang = lang;
     }
 
     @Override public String id() { return "gnews"; }
@@ -33,10 +30,11 @@ public class GNewsProvider implements NewsProvider {
     @Override public boolean isConfigured() { return apiKey != null && !apiKey.isBlank(); }
 
     @Override
-    public List<RawArticle> fetchTopHeadlines(String category, int limit) {
+    public List<RawArticle> fetchTopHeadlines(String category, String country, String language, int limit) {
         URI uri = UriComponentsBuilder.fromUriString("https://gnews.io/api/v4/top-headlines")
                 .queryParam("category", category)
-                .queryParam("lang", lang)
+                .queryParam("country", country)
+                .queryParam("lang", language)
                 .queryParam("max", Math.min(limit, 100))
                 .queryParam("apikey", apiKey)
                 .build().toUri();

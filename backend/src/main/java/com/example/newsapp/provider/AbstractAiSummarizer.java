@@ -9,7 +9,7 @@ public abstract class AbstractAiSummarizer implements AiSummarizer {
     protected static final String SYSTEM_PROMPT = """
             You are a news editor. Summarize the article in at most 2 short sentences (under 45 words total). \
             Be neutral and factual, use plain text only (no markdown, no quotes, no preamble), \
-            and use only the information provided.""";
+            and use only the information provided. Write the summary in %s.""";
 
     private static final int MAX_INPUT_CHARS = 3000;
 
@@ -27,13 +27,13 @@ public abstract class AbstractAiSummarizer implements AiSummarizer {
     }
 
     @Override
-    public String summarize(String title, String text) {
+    public String summarize(String title, String text, String languageName) {
         String body = text == null ? "" : text;
         if (body.length() > MAX_INPUT_CHARS) body = body.substring(0, MAX_INPUT_CHARS);
         String user = "Title: " + title + "\n\nArticle:\n" + body;
         String out;
         try {
-            out = complete(SYSTEM_PROMPT, user);
+            out = complete(SYSTEM_PROMPT.formatted(languageName == null ? "English" : languageName), user);
         } catch (RestClientException e) {
             throw new ProviderException(id() + " request failed: " + e.getMessage(), e);
         }
