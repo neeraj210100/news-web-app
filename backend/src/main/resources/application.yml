@@ -6,6 +6,16 @@ spring.datasource.username: ${DB_USER}
 spring.datasource.password: ${DB_PASSWORD}
 spring.jpa.hibernate.ddl-auto: update
 
+spring:
+  data:
+    redis:
+      url: ${REDIS_URL} # Paste the rediss:// URI from Upstash/Aiven/Redis Cloud
+      lettuce:
+        pool:
+          max-active: 4
+          max-idle: 2
+          min-idle: 0
+
 
 management:
   endpoints:
