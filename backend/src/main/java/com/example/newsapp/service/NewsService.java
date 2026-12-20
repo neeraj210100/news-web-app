@@ -117,7 +117,6 @@ public class NewsService {
             , sync = true)
     public List<ArticleDto> getNews(String category, String country, String language,
                                     String newsId, String aiId, boolean refresh, int limit) {
-        log.info("CACHE MISS - Fetching from news provider for {}:{}:{}:{}", category, country, language);
         String cat = require(category, "general", CATEGORIES, "category");
         String ctry = require(country, defaultCountry, COUNTRIES, "country");
         String lang = require(language, defaultLanguage, LANGUAGES, "language");
