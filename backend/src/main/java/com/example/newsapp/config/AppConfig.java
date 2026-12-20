@@ -24,7 +24,8 @@ public class AppConfig implements WebMvcConfigurer {
     public void addCorsMappings(CorsRegistry registry) {
         registry.addMapping("/api/**")
                 .allowedOriginPatterns(origins) // exact origins or patterns like https://*.pages.dev
-                .allowedMethods("GET", "POST", "OPTIONS");
+                .allowedMethods("GET", "POST", "OPTIONS")
+                .exposedHeaders("X-Cache");
     }
 
     /** Shared HTTP client for all news / AI providers, with sane timeouts. */

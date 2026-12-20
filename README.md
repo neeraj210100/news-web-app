@@ -28,6 +28,24 @@ Stored per article: url, title, description, summary, source, author, category, 
 - **Country and language dropdowns** replace the old provider selectors. Defaults come from the browser locale (e.g. `en-IN` → India / English) and are remembered. News provider and AI model are chosen on the server with `NEWS_PROVIDER` and `AI_PROVIDER`.
 - **Colours button:** six themes (Vintage, Ocean, Sunset, Forest, Lavender, Midnight) plus custom accent and background colour pickers. Text colours adjust automatically for contrast. Choices are saved in the browser.
 
+### Redis cache
+
+Every Redis key has a TTL (`CACHE_MINUTES`, default 30) and is built from the **resolved** request parameters, so each distinct value gets its own key (a missing param and its explicit default share one key; values are whitelisted, so no user input reaches a key unchecked):
+
+| Key | Holds | Built from |
+|---|---|---|
+| `news:v1:resp:{newsProvider}:{aiProvider}:{category}:{country}:{language}:{limit}` | JSON list returned to the client | every param that shapes the response |
+| `news:v1:fresh:{newsProvider}:{category}:{country}:{language}` | marker: "upstream news API was called recently" | only the params the upstream call depends on |
+
+Example: `news:v1:resp:newsapi:anthropic:technology:in:hi:20`. Responses carry an `X-Cache: HIT|MISS` header.
+
+- A hit is answered from Redis with no DB or upstream work. A miss reads the DB, calls the news API only if the `fresh` marker has expired, then stores the response.
+- `refresh=true` skips the read, re-fetches, and (if new articles arrived) deletes that edition's cached responses with `SCAN` (never `KEYS`) so no limit/AI variant stays stale.
+- Empty and degraded (upstream-down) results are never cached.
+- **Redis is optional.** On any Redis error the app logs once, bypasses Redis for 30 s and keeps working from the DB; the `fresh` marker falls back to memory so an outage can't flood your news API quota. Set `CACHE_ENABLED=false` to turn it off. The Redis health check is disabled on purpose, so a cache outage never makes the service look unhealthy.
+
+Inspect it locally: `redis-cli --scan --pattern 'news:v1:*'` and `redis-cli ttl <key>`.
+
 ### API
 
 | Endpoint | Purpose |
@@ -42,7 +60,7 @@ Categories: general, business, technology, science, health, sports, entertainmen
 
 ## Run locally
 
-Needs Java 17+, Maven and Node 18+.
+Needs Java 17+, Maven and Node 18+. Redis is optional locally: `docker compose up -d redis` (or set `CACHE_ENABLED=false`).
 
 ```bash
 # Backend (http://localhost:8080) — set at least one news key; AI key is optional
@@ -71,7 +89,10 @@ Local data is stored in `backend/data/` (H2 file DB). `mvn test` runs an end-to-
 | `ANTHROPIC_MODEL`, `OPENAI_MODEL`, `GEMINI_MODEL` | see `application.yml` | Change model without code changes. Check the model name is valid for your account |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Point at Groq, OpenRouter, Ollama, etc. |
 | `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated frontend origins, no trailing slash. Wildcards like `https://*.pages.dev` work |
-| `CACHE_MINUTES` | `30` | Per-category refresh interval (protects your API quotas) |
+| `REDIS_URL` | `redis://localhost:6379` | `redis://` or `rediss://` (TLS) URL |
+| `CACHE_ENABLED` | `true` | `false` disables Redis (the app then uses only the DB + in-memory markers) |
+| `CACHE_PREFIX` | `news:v1` | Prefix of every key; change it to invalidate everything or to share one Redis |
+| `CACHE_MINUTES` | `30` | TTL of every Redis key; also the per-edition refresh interval (protects your API quotas) |
 | `MAX_SUMMARIES` | `10` | AI calls per refresh |
 | `DB_URL`, `DB_USER`, `DB_PASSWORD` | H2 file | JDBC URL for Postgres in production |
 
@@ -100,6 +121,13 @@ Deploy the **backend first** (you need its URL for the frontend), then the front
 5. **Create Web Service.** The first build takes a few minutes. When it shows *Live*, open `https://<your-service>.onrender.com/actuator/health` — expect `{"status":"UP"}` — then `/api/meta`.
 
 Alternative: **New → Blueprint** uses the included `render.yaml` and prompts for each secret.
+
+### Add the Redis cache
+
+- **Blueprint:** `render.yaml` already creates a Key Value instance (`news-cache`, internal-only) and wires its URL into `REDIS_URL`.
+- **Manual:** create **New → Key Value** (same region as the web service, `ipAllowList` empty = internal only), copy its **Internal** URL (`redis://red-…:6379`) and set it as `REDIS_URL` on the web service.
+- Free Key Value instances are small (about 25 MB when I checked), keep data in memory only and don't persist it. That suits a cache; check current limits on Render's pricing page. Each response is a few KB, so this holds a lot of editions.
+- Without `REDIS_URL` on Render the default `localhost:6379` is unreachable: the app still works, it just logs a warning and skips the cache. Set `CACHE_ENABLED=false` to silence that.
 
 ### Make storage persistent (recommended)
 

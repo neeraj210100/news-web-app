@@ -1,6 +1,14 @@
 # Optional Render Blueprint: Dashboard > New > Blueprint > pick this repo.
 # Secrets marked sync:false are prompted for on first deploy.
 services:
+  # Redis-compatible cache (Render Key Value). Internal-only; free instances don't persist data,
+  # which is fine for a cache.
+  - type: keyvalue
+    name: news-cache
+    plan: free
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
+
   - type: web
     name: news-backend
     runtime: docker
@@ -9,6 +17,11 @@ services:
     plan: free
     healthCheckPath: /actuator/health
     envVars:
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: news-cache
+          property: connectionString
       - key: NEWS_PROVIDER
         value: newsapi
       - key: AI_PROVIDER

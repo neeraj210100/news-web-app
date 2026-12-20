@@ -9,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -68,13 +69,14 @@ public class NewsService {
     private final int maxSummaries;
     private final int fetchSize;
 
-    private final Map<String, Instant> lastRefresh = new ConcurrentHashMap<>();
+    private final NewsCache cache;
     private final Map<String, ReentrantLock> locks = new ConcurrentHashMap<>();
 
     public NewsService(ArticleRepository repo,
                        List<NewsProvider> newsProviders,
                        List<AiSummarizer> aiProviders,
                        ExecutorService summaryExecutor,
+                       NewsCache cache,
                        @Value("${app.news.default-provider}") String defaultNews,
                        @Value("${app.ai.default-provider}") String defaultAi,
                        @Value("${app.default-country}") String defaultCountry,
@@ -86,6 +88,7 @@ public class NewsService {
         this.newsProviders = newsProviders.stream().collect(Collectors.toMap(NewsProvider::id, Function.identity()));
         this.aiProviders = aiProviders.stream().collect(Collectors.toMap(AiSummarizer::id, Function.identity()));
         this.executor = summaryExecutor;
+        this.cache = cache;
         this.defaultNews = defaultNews;
         this.defaultAi = defaultAi;
         this.defaultCountry = defaultCountry.toLowerCase();
@@ -112,34 +115,49 @@ public class NewsService {
      * refreshed recently (or {@code refresh} is set) the news API is called first and new articles
      * are summarised (in the chosen language) and stored. Stored articles are never re-summarised.
      */
-    public List<ArticleDto> getNews(String category, String country, String language,
-                                    String newsId, String aiId, boolean refresh, int limit) {
+    public NewsResult getNews(String category, String country, String language,
+                              String newsId, String aiId, boolean refresh, int limit) {
         String cat = require(category, "general", CATEGORIES, "category");
         String ctry = require(country, defaultCountry, COUNTRIES, "country");
         String lang = require(language, defaultLanguage, LANGUAGES, "language");
         NewsProvider news = pickNews(newsId);
         AiSummarizer ai = pickAi(aiId);
 
-        String key = cat + "|" + ctry + "|" + lang + "|" + news.id();
-        ReentrantLock lock = locks.computeIfAbsent(key, k -> new ReentrantLock());
+        // Keys are built from the *resolved* values, so every distinct combination has its own key.
+        String respKey = cache.responseKey(news.id(), ai == null ? "none" : ai.id(), cat, ctry, lang, limit);
+        String editionKey = cache.editionKey(news.id(), cat, ctry, lang);
+
+        if (!refresh) {
+            Optional<List<ArticleDto>> hit = cache.getResponse(respKey);
+            if (hit.isPresent()) return new NewsResult(hit.get(), true);
+        }
+
+        ReentrantLock lock = locks.computeIfAbsent(editionKey, k -> new ReentrantLock());
         lock.lock(); // one refresh per edition at a time, so concurrent users don't pay twice
         try {
-            Instant last = lastRefresh.get(key);
-            boolean stale = refresh || last == null || last.plus(cacheTtl).isBefore(Instant.now());
-            if (stale) {
+            if (!refresh) { // another request may have filled the cache while we waited
+                Optional<List<ArticleDto>> hit = cache.getResponse(respKey);
+                if (hit.isPresent()) return new NewsResult(hit.get(), true);
+            }
+            boolean degraded = false;
+            if (refresh || !cache.isFresh(editionKey)) {
                 try {
-                    refresh(cat, ctry, lang, news, ai);
-                    lastRefresh.put(key, Instant.now());
+                    int added = refresh(cat, ctry, lang, news, ai);
+                    cache.markFresh(editionKey);
+                    if (added > 0) cache.evictEdition(news.id(), cat, ctry, lang);
                 } catch (ProviderException e) {
                     // Serve what we already have if the upstream is down.
                     if (stored(cat, ctry, lang, 1).isEmpty()) throw e;
-                    log.warn("Refresh failed for {}, serving stored articles: {}", key, e.getMessage());
+                    degraded = true;
+                    log.warn("Refresh failed for {}, serving stored articles: {}", editionKey, e.getMessage());
                 }
             }
+            List<ArticleDto> out = stored(cat, ctry, lang, limit).stream().map(ArticleDto::from).toList();
+            if (!degraded) cache.putResponse(respKey, out); // never cache a degraded answer
+            return new NewsResult(out, false);
         } finally {
             lock.unlock();
         }
-        return stored(cat, ctry, lang, limit).stream().map(ArticleDto::from).toList();
     }
 
     private List<Article> stored(String cat, String country, String lang, int limit) {
@@ -154,12 +172,13 @@ public class NewsService {
         return v;
     }
 
-    private void refresh(String cat, String country, String lang, NewsProvider news, AiSummarizer ai) {
+    /** Fetches, summarises and stores new articles. Returns how many were stored. */
+    private int refresh(String cat, String country, String lang, NewsProvider news, AiSummarizer ai) {
         List<RawArticle> raw = news.fetchTopHeadlines(cat, country, lang, fetchSize);
 
         Map<String, RawArticle> byUrl = new LinkedHashMap<>();
         for (RawArticle r : raw) if (r.url().length() <= 1024) byUrl.putIfAbsent(r.url(), r);
-        if (byUrl.isEmpty()) return;
+        if (byUrl.isEmpty()) return 0;
 
         Set<String> known = repo.findByUrlInAndCountryAndLanguage(byUrl.keySet(), country, lang)
                 .stream().map(Article::getUrl).collect(Collectors.toSet());
@@ -167,7 +186,7 @@ public class NewsService {
                 .filter(r -> !known.contains(r.url()))
                 .sorted(Comparator.comparing(RawArticle::publishedAt, Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
-        if (fresh.isEmpty()) return;
+        if (fresh.isEmpty()) return 0;
 
         String languageName = Locale.forLanguageTag(lang).getDisplayLanguage(Locale.ENGLISH);
 
@@ -183,6 +202,7 @@ public class NewsService {
         }
 
         Instant now = Instant.now();
+        int saved = 0;
         for (int i = 0; i < fresh.size(); i++) {
             RawArticle r = fresh.get(i);
             String aiSummary = summaries.get(i).join();
@@ -203,12 +223,14 @@ public class NewsService {
             a.setFetchedAt(now);
             try {
                 repo.save(a);
+                saved++;
             } catch (DataIntegrityViolationException dup) {
                 log.debug("Article already stored: {}", r.url());
             }
         }
-        log.info("Stored {} new '{}' articles for {}/{} from {} (AI: {})", fresh.size(), cat, country, lang,
+        log.info("Stored {} new '{}' articles for {}/{} from {} (AI: {})", saved, cat, country, lang,
                 news.id(), ai == null ? "none" : ai.id());
+        return saved;
     }
 
     private String summarizeSafely(AiSummarizer ai, RawArticle r, String languageName) {
