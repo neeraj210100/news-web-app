@@ -16,8 +16,8 @@ spring:
       # redis:// (plain) or rediss:// (TLS) URL. Hosted services such as Upstash REQUIRE rediss://
       url: ${REDIS_URL:redis://localhost:6379}
       # Fail fast, but leave room for a TLS handshake to a remote region (~200-600 ms)
-      timeout: ${REDIS_TIMEOUT:1500ms}
-      connect-timeout: ${REDIS_CONNECT_TIMEOUT:3s}
+      timeout: ${REDIS_TIMEOUT:5000ms}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:5s}
 
 management:
   endpoints:
