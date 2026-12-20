@@ -13,11 +13,11 @@ spring:
     open-in-view: false
   data:
     redis:
-      # redis:// (internal) or rediss:// (TLS) URL
+      # redis:// (plain) or rediss:// (TLS) URL. Hosted services such as Upstash REQUIRE rediss://
       url: ${REDIS_URL:redis://localhost:6379}
-      # Fail fast: a slow Redis must never make the API slow
-      timeout: 3000ms
-      connect-timeout: 1500ms
+      # Fail fast, but leave room for a TLS handshake to a remote region (~200-600 ms)
+      timeout: ${REDIS_TIMEOUT:1500ms}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:3s}
 
 management:
   endpoints:

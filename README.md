@@ -129,6 +129,15 @@ Alternative: **New → Blueprint** uses the included `render.yaml` and prompts f
 - Free Key Value instances are small (about 25 MB when I checked), keep data in memory only and don't persist it. That suits a cache; check current limits on Render's pricing page. Each response is a few KB, so this holds a lot of editions.
 - Without `REDIS_URL` on Render the default `localhost:6379` is unreachable: the app still works, it just logs a warning and skips the cache. Set `CACHE_ENABLED=false` to silence that.
 
+### Using Upstash (or any hosted Redis) instead
+
+1. In the Upstash console open your database and copy the **TLS** connection string. It looks like `rediss://default:<password>@<name>.upstash.io:6379`.
+2. **The scheme must be `rediss://` (two s's).** Upstash only accepts TLS, and `redis://` fails with "Unable to connect to Redis". Also make sure the password is included.
+3. Set it as `REDIS_URL` on Render (or locally). Don't commit it; it contains the password.
+4. Test it from any machine first: `redis-cli -u "rediss://default:<password>@<name>.upstash.io:6379" ping` should print `PONG`.
+5. If it still fails, read the `cause:` part of the warning in the log. `Connection timed out` / `Timeout` → raise `REDIS_CONNECT_TIMEOUT` (default 3s). `SSLHandshakeException` or `connection reset` → wrong scheme. `WRONGPASS` / `NOAUTH` → bad password.
+6. Pick the Upstash region closest to your Render region. Each cache call is a network round trip.
+
 ### Make storage persistent (recommended)
 
 Without `DB_URL` the app uses a file-based H2 DB inside the container, which is **wiped on every redeploy and restart** on Render's free tier. For real persistence use Postgres:
