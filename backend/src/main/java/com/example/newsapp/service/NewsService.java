@@ -20,7 +20,6 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -113,8 +112,6 @@ public class NewsService {
      * refreshed recently (or {@code refresh} is set) the news API is called first and new articles
      * are summarised (in the chosen language) and stored. Stored articles are never re-summarised.
      */
-    @Cacheable(value = "featured_articles",   key = "T(String).format('%s:%s:%s', #category, #country, #language)"
-            , sync = true)
     public List<ArticleDto> getNews(String category, String country, String language,
                                     String newsId, String aiId, boolean refresh, int limit) {
         String cat = require(category, "general", CATEGORIES, "category");
