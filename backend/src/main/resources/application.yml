@@ -7,27 +7,37 @@ spring.datasource.password: ${DB_PASSWORD}
 spring.jpa.hibernate.ddl-auto: update
 
 spring:
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
   data:
     redis:
-      url: ${REDIS_URL} # Paste the rediss:// URI from Upstash/Aiven/Redis Cloud
-      lettuce:
-        pool:
-          max-active: 4
-          max-idle: 2
-          min-idle: 0
-
+      # redis:// (internal) or rediss:// (TLS) URL
+      url: ${REDIS_URL:redis://localhost:6379}
+      # Fail fast: a slow Redis must never make the API slow
+      timeout: 500ms
+      connect-timeout: 500ms
 
 management:
   endpoints:
     web:
       exposure:
         include: health
+  health:
+    redis:
+      # The cache is optional; a Redis outage must not mark the service unhealthy (Render would restart it)
+      enabled: false
 
 app:
   # Comma separated list of allowed frontend origins
   cors-origins: ${CORS_ORIGINS:http://localhost:5173}
   # How long a category is served from the DB before the news API is called again
-  cache-minutes: ${CACHE_MINUTES:30}
+  cache-minutes: ${CACHE_MINUTES:120}
+  cache:
+    enabled: ${CACHE_ENABLED:true}
+    # Prefix for every key; bump it (or change it) to invalidate everything / share one Redis between apps
+    prefix: ${CACHE_PREFIX:news:v1}
   # Cap on AI calls per refresh, to control cost
   max-summaries-per-refresh: ${MAX_SUMMARIES:10}
   fetch-size: 20

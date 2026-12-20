@@ -26,6 +26,7 @@ import com.example.newsapp.repo.ArticleRepository;
 @SpringBootTest(properties = {
         "app.news.default-provider=fake",
         "app.ai.default-provider=fake",
+        "app.cache.enabled=false",   // Redis behaviour is covered by NewsCacheTest
         "spring.datasource.url=jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1"
 })
 @AutoConfigureMockMvc
