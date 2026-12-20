@@ -16,8 +16,8 @@ spring:
       # redis:// (internal) or rediss:// (TLS) URL
       url: ${REDIS_URL:redis://localhost:6379}
       # Fail fast: a slow Redis must never make the API slow
-      timeout: 500ms
-      connect-timeout: 500ms
+      timeout: 3000ms
+      connect-timeout: 1500ms
 
 management:
   endpoints:
