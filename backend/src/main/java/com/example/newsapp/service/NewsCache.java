@@ -142,7 +142,12 @@ public class NewsCache {
             return op.get();
         } catch (RuntimeException e) {
             downUntil = Instant.now().plus(RETRY_AFTER);
-            log.warn("Redis unavailable, bypassing the cache for {}s: {}", RETRY_AFTER.toSeconds(), e.getMessage());
+            Throwable root = e;
+            while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            // Spring's own message is just "Unable to connect to Redis"; the root cause says why
+            // (timeout, connection refused, SSL handshake / wrong protocol, auth failure ...)
+            log.warn("Redis unavailable, bypassing the cache for {}s: {} (cause: {}: {})",
+                    RETRY_AFTER.toSeconds(), e.getMessage(), root.getClass().getSimpleName(), root.getMessage());
             return fallback;
         }
     }
