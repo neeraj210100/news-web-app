@@ -116,7 +116,7 @@ export default function App() {
               ))}
             </select>
           </label>
-          <button type="button" className="btn primary" onClick={() => load(true)} disabled={loading || !meta}>
+          <button type="button" className="btn primary" onClick={() => load(false)} disabled={loading || !meta}>
             {loading ? 'Delivering…' : 'Refresh'}
           </button>
           <ThemePicker prefs={{ ...prefs, theme: prefs.theme || DEFAULT_THEME }} onChange={updatePrefs} />
