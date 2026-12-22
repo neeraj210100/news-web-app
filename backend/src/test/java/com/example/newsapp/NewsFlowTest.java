@@ -2,6 +2,7 @@ package com.example.newsapp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -21,13 +22,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.example.newsapp.provider.AiSummarizer;
 import com.example.newsapp.provider.NewsProvider;
 import com.example.newsapp.provider.RawArticle;
-import com.example.newsapp.repo.ArticleRepository;
 
 @SpringBootTest(properties = {
         "app.news.default-provider=fake",
         "app.ai.default-provider=fake",
-        "app.cache.enabled=false",   // Redis behaviour is covered by NewsCacheTest
-        "spring.datasource.url=jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1"
+        "app.cache.redis-enabled=false"   // memory-only here; Redis behaviour is covered by NewsCacheTest
 })
 @AutoConfigureMockMvc
 class NewsFlowTest {
@@ -69,43 +68,55 @@ class NewsFlowTest {
     }
 
     @Autowired MockMvc mvc;
-    @Autowired ArticleRepository repo;
 
     @Test
-    void fetchesSummarisesStoresAndCachesPerEdition() throws Exception {
+    void storesSummarisesAndCachesPerEdition() throws Exception {
+        // 1st request: news API + AI run, summaries are in the requested language
         mvc.perform(get("/api/news?category=technology&country=in&language=hi"))
                 .andExpect(status().isOk())
+                .andExpect(header().string("X-Cache", "MISS"))
                 .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").isString())
                 .andExpect(jsonPath("$[0].title").value("First"))      // newest first
                 .andExpect(jsonPath("$[0].summary").value("Summary of First"))
                 .andExpect(jsonPath("$[0].imageUrl").value("https://ex.com/1.jpg"))
                 .andExpect(jsonPath("$[0].country").value("in"))
                 .andExpect(jsonPath("$[0].language").value("hi"));
-        assertEquals(2, repo.count());
-        assertEquals(List.of("Hindi", "Hindi"), aiLanguages);   // summaries requested in the chosen language
+        assertEquals(1, newsCalls.get());
+        assertEquals(List.of("Hindi", "Hindi"), aiLanguages);
 
-        // Second call is served from the DB: no new news or AI calls.
-        mvc.perform(get("/api/news?category=technology&country=in&language=hi")).andExpect(status().isOk());
+        // identical request: response cache hit, nothing else runs
+        mvc.perform(get("/api/news?category=technology&country=in&language=hi"))
+                .andExpect(header().string("X-Cache", "HIT"));
         assertEquals(1, newsCalls.get());
         assertEquals(2, aiCalls.get());
 
-        // Forced refresh hits the news API again, but stored articles are not re-summarised.
-        mvc.perform(get("/api/news?category=technology&country=in&language=hi&refresh=true")).andExpect(status().isOk());
+        // different limit = different response key (MISS) but the stored edition is reused: no news/AI calls
+        mvc.perform(get("/api/news?category=technology&country=in&language=hi&limit=1"))
+                .andExpect(header().string("X-Cache", "MISS"))
+                .andExpect(jsonPath("$.length()").value(1));
+        assertEquals(1, newsCalls.get());
+        assertEquals(2, aiCalls.get());
+
+        // forced refresh re-fetches, but stored summaries are reused (no new AI calls)
+        mvc.perform(get("/api/news?category=technology&country=in&language=hi&refresh=true"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.length()").value(2));
         assertEquals(2, newsCalls.get());
         assertEquals(2, aiCalls.get());
-        assertEquals(2, repo.count());
 
-        // A different edition is fetched and stored separately.
+        // a different edition is fetched and summarised separately
         mvc.perform(get("/api/news?category=technology&country=us&language=en"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[0].country").value("us"));
         assertEquals(3, newsCalls.get());
-        assertEquals(4, repo.count());
+        assertEquals(4, aiCalls.get());
     }
 
     @Test
-    void metaAndValidation() throws Exception {
+    void healthMetaAndValidation() throws Exception {
+        mvc.perform(get("/healthz")).andExpect(status().isOk());
         mvc.perform(get("/api/meta"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.categories[0]").value("general"))

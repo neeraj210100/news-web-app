@@ -2,8 +2,12 @@ package com.example.newsapp.model;
 
 import java.time.Instant;
 
+/**
+ * An article as stored (Redis / memory) and returned by the API: original metadata, media URL and
+ * the AI summary. {@code id} is a stable hash of the URL.
+ */
 public record ArticleDto(
-        Long id,
+        String id,
         String title,
         String summary,
         String url,
@@ -15,11 +19,6 @@ public record ArticleDto(
         String language,
         Instant publishedAt,
         String newsProvider,
+        /** Which AI wrote the summary, or "fallback" for a trimmed description. */
         String aiProvider) {
-
-    public static ArticleDto from(Article a) {
-        return new ArticleDto(a.getId(), a.getTitle(), a.getSummary(), a.getUrl(), a.getImageUrl(),
-                a.getSourceName(), a.getAuthor(), a.getCategory(), a.getCountry(), a.getLanguage(),
-                a.getPublishedAt(), a.getNewsProvider(), a.getAiProvider());
-    }
 }

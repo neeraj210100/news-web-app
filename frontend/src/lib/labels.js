@@ -1,4 +1,5 @@
-// Display names come from the browser's Intl data, so the backend only needs to send ISO codes.
+// Display names come from the browser's Intl data, so only ISO codes are shipped.
+import { OPTIONS } from './options.js';
 
 function displayNames(locale, type) {
   try {
@@ -42,11 +43,14 @@ export const CATEGORY_STYLE = {
   entertainment: { emoji: '🎬', stamp: 'SHOW' },
 };
 
-/** Pick sensible defaults from the browser locale, constrained to what the backend offers. */
-export function detectDefaults(meta) {
+/** Sensible defaults from the browser locale, constrained to what the backend offers. */
+export function detectDefaults() {
   const [lang, region] = (navigator.language || 'en-US').toLowerCase().split('-');
   return {
-    country: meta.countries.includes(region) ? region : meta.defaultCountry,
-    language: meta.languages.includes(lang) ? lang : meta.defaultLanguage,
+    country: OPTIONS.countries.includes(region) ? region : OPTIONS.defaultCountry,
+    language: OPTIONS.languages.includes(lang) ? lang : OPTIONS.defaultLanguage,
   };
 }
+
+/** Countries sorted by display name (computed once). */
+export const SORTED_COUNTRIES = [...OPTIONS.countries].sort((a, b) => countryName(a).localeCompare(countryName(b)));

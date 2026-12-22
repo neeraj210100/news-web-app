@@ -1,7 +1,9 @@
 package com.example.newsapp.web;
 
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -43,7 +45,12 @@ public class NewsController {
             @RequestParam(defaultValue = "20") int limit) {
         NewsResult result = service.getNews(category, country, language, newsProvider, aiProvider, refresh,
                 Math.max(1, Math.min(limit, 50)));
-        // X-Cache tells you whether Redis answered (HIT) or the DB/upstream path ran (MISS)
-        return ResponseEntity.ok().header("X-Cache", result.cacheHit() ? "HIT" : "MISS").body(result.articles());
+        // X-Cache: HIT = served from the response cache; MISS = built from the edition store / news API.
+        // Browsers and CDNs may keep a normal response for a minute; forced refreshes are never stored.
+        CacheControl cacheControl = refresh ? CacheControl.noStore() : CacheControl.maxAge(60, TimeUnit.SECONDS).cachePublic();
+        return ResponseEntity.ok()
+                .cacheControl(cacheControl)
+                .header("X-Cache", result.cacheHit() ? "HIT" : "MISS")
+                .body(result.articles());
     }
 }
