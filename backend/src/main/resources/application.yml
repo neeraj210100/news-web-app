@@ -1,45 +1,44 @@
 server:
   port: ${PORT:8080}
-
-spring.datasource.url: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=require
-spring.datasource.username: ${DB_USER}
-spring.datasource.password: ${DB_PASSWORD}
-spring.jpa.hibernate.ddl-auto: update
+  compression:
+    enabled: true
+    mime-types: application/json
+    min-response-size: 1024
+  tomcat:
+    threads:
+      max: 24
 
 spring:
-  jpa:
-    hibernate:
-      ddl-auto: update
-    open-in-view: false
+  main:
+    # Beans are created on first use: shaves seconds off a cold start (the JVM boots on a fraction of a CPU)
+    lazy-initialization: true
   data:
     redis:
       # redis:// (plain) or rediss:// (TLS) URL. Hosted services such as Upstash REQUIRE rediss://
       url: ${REDIS_URL:redis://localhost:6379}
-      # Fail fast, but leave room for a TLS handshake to a remote region (~200-600 ms)
+      # Fail fast, but leave room for a TLS handshake to a remote region
       timeout: ${REDIS_TIMEOUT:5000ms}
       connect-timeout: ${REDIS_CONNECT_TIMEOUT:5s}
 
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health
-  health:
-    redis:
-      # The cache is optional; a Redis outage must not mark the service unhealthy (Render would restart it)
-      enabled: false
-
 app:
-  # Comma separated list of allowed frontend origins
+  # Comma separated list of allowed frontend origins (only needed if the browser calls this API directly)
   cors-origins: ${CORS_ORIGINS:http://localhost:5173}
-  # How long a category is served from the DB before the news API is called again
-  cache-minutes: ${CACHE_MINUTES:120}
+
   cache:
-    enabled: ${CACHE_ENABLED:true}
-    # Prefix for every key; bump it (or change it) to invalidate everything / share one Redis between apps
-    prefix: ${CACHE_PREFIX:news:v1}
-  # Cap on AI calls per refresh, to control cost
-  max-summaries-per-refresh: ${MAX_SUMMARIES:10}
+    # Redis is the shared second level. Set false to run with in-memory caching only.
+    redis-enabled: ${REDIS_ENABLED:true}
+    # Prefix for every key; change it to invalidate everything / share one Redis between apps
+    prefix: ${CACHE_PREFIX:news:v2}
+    # How long an edition's stored articles (metadata, image URL, summaries) are kept
+    store-hours: ${STORE_HOURS:24}
+  # TTL of cached responses, and how long before the news API is called again for an edition
+  cache-minutes: ${CACHE_MINUTES:1200}
+  # Cap on AI calls per refresh, to control cost and latency
+  max-summaries-per-refresh: ${MAX_SUMMARIES:8}
+  # AI calls slower than this are abandoned; the article keeps its plain description and is retried next refresh
+  summary-timeout-seconds: ${SUMMARY_TIMEOUT_SECONDS:8}
+  # Newest articles kept per edition
+  store-max-articles: 50
   fetch-size: 20
   # Used when the client sends no country / language (lower-case ISO codes)
   default-country: ${DEFAULT_COUNTRY:us}

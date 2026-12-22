@@ -1,69 +1,81 @@
 package com.example.newsapp.service;
 
 import java.time.Duration;
-import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.data.redis.core.Cursor;
-import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import com.example.newsapp.model.ArticleDto;
+import com.example.newsapp.model.EditionStore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 
 /**
- * Redis cache with a TTL on every key. Two kinds of keys, each built from exactly the request
- * parameters that influence it, so every distinct parameter value gets its own key:
+ * Two-level cache (in-process Caffeine in front of Redis). Every Redis key has a TTL and is built
+ * from exactly the request parameters that influence its content, so every distinct parameter
+ * value gets its own key:
  *
  * <pre>
- *   {prefix}:resp:{newsProvider}:{aiProvider}:{category}:{country}:{language}:{limit}   → JSON list of articles
- *   {prefix}:fresh:{newsProvider}:{category}:{country}:{language}                       → "1" while the upstream
- *                                                                                         news API need not be called again
+ *   {prefix}:resp:{newsProvider}:{aiProvider}:{category}:{country}:{language}:{limit}
+ *        JSON list returned to the client. TTL = CACHE_MINUTES
+ *   {prefix}:store:{newsProvider}:{category}:{country}:{language}
+ *        JSON {fetchedAt, articles[]}: the stored articles (metadata, image URL, summaries) of one
+ *        edition. This is the "database". TTL = STORE_HOURS
  * </pre>
  *
- * All values are resolved before key building (defaults applied, lower-cased, validated against
+ * <p>Why two levels: the in-process level answers repeat requests with zero network calls (it also
+ * keeps the Upstash command count low), and Redis lets the data survive Render's spin-downs and
+ * restarts, which wipe memory.
+ *
+ * <p>Values are resolved before key building (defaults applied, lower-cased, validated against
  * whitelists), so a missing param and its explicit default share one key and user input can never
- * inject key separators or wildcards.
+ * inject separators or wildcards.
  *
  * <p>Redis is an optimisation, never a dependency: any Redis error is logged, treated as a miss,
- * and Redis is skipped for {@link #RETRY_AFTER}. Freshness markers fall back to process memory so
- * an outage cannot turn into a flood of calls to the (quota-limited) news API.
+ * and Redis is skipped for {@link #RETRY_AFTER}; the in-process level keeps working.
  */
 @Component
 public class NewsCache {
 
     private static final Logger log = LoggerFactory.getLogger(NewsCache.class);
     static final Duration RETRY_AFTER = Duration.ofSeconds(30);
+    /** In-process copies of responses are short-lived so Redis stays the source of truth. */
+    private static final Duration MAX_LOCAL_RESPONSE_TTL = Duration.ofMinutes(5);
 
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
-    private final boolean enabled;
+    private final boolean redisEnabled;
     private final String prefix;
-    private final Duration ttl;
+    private final Duration responseTtl;
+    private final Duration storeTtl;
 
-    private final Map<String, Instant> memoryMarkers = new ConcurrentHashMap<>();
-    private volatile Instant downUntil = Instant.EPOCH;
+    private final Cache<String, List<ArticleDto>> localResponses;
+    private final Cache<String, EditionStore> localStores;
+    private volatile long downUntilMillis = 0;
 
     public NewsCache(StringRedisTemplate redis, ObjectMapper mapper,
-                     @Value("${app.cache.enabled}") boolean enabled,
+                     @Value("${app.cache.redis-enabled}") boolean redisEnabled,
                      @Value("${app.cache.prefix}") String prefix,
-                     @Value("${app.cache-minutes}") long cacheMinutes) {
+                     @Value("${app.cache-minutes}") long cacheMinutes,
+                     @Value("${app.cache.store-hours}") long storeHours) {
         this.redis = redis;
         this.mapper = mapper;
-        this.enabled = enabled;
+        this.redisEnabled = redisEnabled;
         this.prefix = prefix;
-        this.ttl = Duration.ofMinutes(cacheMinutes);
+        this.responseTtl = Duration.ofMinutes(cacheMinutes);
+        this.storeTtl = Duration.ofHours(storeHours);
+        Duration localTtl = responseTtl.compareTo(MAX_LOCAL_RESPONSE_TTL) < 0 ? responseTtl : MAX_LOCAL_RESPONSE_TTL;
+        this.localResponses = Caffeine.newBuilder().expireAfterWrite(localTtl).maximumSize(500).build();
+        this.localStores = Caffeine.newBuilder().expireAfterWrite(storeTtl).maximumSize(200).build();
     }
 
     // ---------- keys ----------
@@ -74,22 +86,22 @@ public class NewsCache {
                 String.valueOf(limit));
     }
 
-    public String editionKey(String newsProvider, String category, String country, String language) {
-        return String.join(":", prefix, "fresh", newsProvider, category, country, language);
+    public String storeKey(String newsProvider, String category, String country, String language) {
+        return String.join(":", prefix, "store", newsProvider, category, country, language);
     }
 
-    /** SCAN pattern matching every response key of one edition, whatever its AI provider or limit. */
-    String editionResponsePattern(String newsProvider, String category, String country, String language) {
-        return String.join(":", prefix, "resp", newsProvider, "*", category, country, language, "*");
-    }
-
-    // ---------- response cache ----------
+    // ---------- responses ----------
 
     public Optional<List<ArticleDto>> getResponse(String key) {
+        List<ArticleDto> local = localResponses.getIfPresent(key);
+        if (local != null) return Optional.of(local);
+
         String json = guard(() -> redis.opsForValue().get(key), null);
         if (json == null) return Optional.empty();
         try {
-            return Optional.of(mapper.readValue(json, new TypeReference<List<ArticleDto>>() {}));
+            List<ArticleDto> list = mapper.readValue(json, new TypeReference<List<ArticleDto>>() {});
+            localResponses.put(key, list);
+            return Optional.of(list);
         } catch (JsonProcessingException e) {
             log.warn("Ignoring unreadable cache entry {}: {}", key, e.getMessage());
             guardRun(() -> redis.delete(key));
@@ -99,54 +111,57 @@ public class NewsCache {
 
     public void putResponse(String key, List<ArticleDto> articles) {
         if (articles.isEmpty()) return; // don't pin an empty/failed result for a whole TTL
+        localResponses.put(key, articles);
         try {
             String json = mapper.writeValueAsString(articles);
-            guardRun(() -> redis.opsForValue().set(key, json, ttl));
+            guardRun(() -> redis.opsForValue().set(key, json, responseTtl));
         } catch (JsonProcessingException e) {
             log.warn("Could not serialise cache entry {}: {}", key, e.getMessage());
         }
     }
 
-    /** Drop every cached response of one edition (called after new articles were stored). */
-    public void evictEdition(String newsProvider, String category, String country, String language) {
-        String pattern = editionResponsePattern(newsProvider, category, country, language);
-        guardRun(() -> {
-            List<String> keys = new ArrayList<>();
-            // SCAN, not KEYS: never blocks Redis
-            try (Cursor<String> cursor = redis.scan(ScanOptions.scanOptions().match(pattern).count(200).build())) {
-                while (cursor.hasNext()) keys.add(cursor.next());
-            }
-            if (!keys.isEmpty()) redis.delete(keys);
-        });
+    // ---------- edition store ----------
+
+    public Optional<EditionStore> getStore(String key) {
+        EditionStore local = localStores.getIfPresent(key);
+        if (local != null) return Optional.of(local);
+
+        String json = guard(() -> redis.opsForValue().get(key), null);
+        if (json == null) return Optional.empty();
+        try {
+            EditionStore store = mapper.readValue(json, EditionStore.class);
+            localStores.put(key, store);
+            return Optional.of(store);
+        } catch (JsonProcessingException e) {
+            log.warn("Ignoring unreadable store entry {}: {}", key, e.getMessage());
+            guardRun(() -> redis.delete(key));
+            return Optional.empty();
+        }
     }
 
-    // ---------- upstream freshness marker ----------
-
-    public boolean isFresh(String editionKey) {
-        Boolean present = guard(() -> redis.hasKey(editionKey), null); // null = Redis unavailable
-        if (present != null) return present;
-        Instant at = memoryMarkers.get(editionKey);
-        return at != null && at.plus(ttl).isAfter(Instant.now());
-    }
-
-    public void markFresh(String editionKey) {
-        memoryMarkers.put(editionKey, Instant.now());
-        guardRun(() -> redis.opsForValue().set(editionKey, "1", ttl));
+    public void putStore(String key, EditionStore store) {
+        localStores.put(key, store);
+        try {
+            String json = mapper.writeValueAsString(store);
+            guardRun(() -> redis.opsForValue().set(key, json, storeTtl));
+        } catch (JsonProcessingException e) {
+            log.warn("Could not serialise store entry {}: {}", key, e.getMessage());
+        }
     }
 
     // ---------- failure isolation ----------
 
     private <T> T guard(Supplier<T> op, T fallback) {
-        if (!enabled || Instant.now().isBefore(downUntil)) return fallback;
+        if (!redisEnabled || System.currentTimeMillis() < downUntilMillis) return fallback;
         try {
             return op.get();
         } catch (RuntimeException e) {
-            downUntil = Instant.now().plus(RETRY_AFTER);
+            downUntilMillis = System.currentTimeMillis() + RETRY_AFTER.toMillis();
             Throwable root = e;
             while (root.getCause() != null && root.getCause() != root) root = root.getCause();
             // Spring's own message is just "Unable to connect to Redis"; the root cause says why
             // (timeout, connection refused, SSL handshake / wrong protocol, auth failure ...)
-            log.warn("Redis unavailable, bypassing the cache for {}s: {} (cause: {}: {})",
+            log.warn("Redis unavailable, bypassing it for {}s: {} (cause: {}: {})",
                     RETRY_AFTER.toSeconds(), e.getMessage(), root.getClass().getSimpleName(), root.getMessage());
             return fallback;
         }

@@ -1,27 +1,14 @@
 # Optional Render Blueprint: Dashboard > New > Blueprint > pick this repo.
-# Secrets marked sync:false are prompted for on first deploy.
+# Free plan only; no database (articles live in Redis + memory). Secrets marked sync:false are prompted for.
 services:
-  # Redis-compatible cache (Render Key Value). Internal-only; free instances don't persist data,
-  # which is fine for a cache.
-  - type: keyvalue
-    name: news-cache
-    plan: free
-    maxmemoryPolicy: allkeys-lru
-    ipAllowList: []
-
   - type: web
     name: news-backend
     runtime: docker
     rootDir: backend
     dockerfilePath: ./Dockerfile
     plan: free
-    healthCheckPath: /actuator/health
+    healthCheckPath: /healthz
     envVars:
-      - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: news-cache
-          property: connectionString
       - key: NEWS_PROVIDER
         value: newsapi
       - key: AI_PROVIDER
@@ -39,13 +26,9 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
-      # Your Cloudflare Pages URL, no trailing slash. Set after the frontend is deployed.
+      # Upstash TLS URL: rediss://default:<password>@<name>.upstash.io:6379
+      - key: REDIS_URL
+        sync: false
+      # Only needed if the browser calls the backend directly (not through the Cloudflare Pages Function)
       - key: CORS_ORIGINS
-        sync: false
-      # Persistent DB (see README). Without these the app uses an H2 file that is wiped on redeploy.
-      - key: DB_URL
-        sync: false
-      - key: DB_USER
-        sync: false
-      - key: DB_PASSWORD
         sync: false

@@ -1,81 +1,90 @@
-# Briefly — AI-summarised news
+# Briefly — AI-summarised news postcards
 
-React (Vite) frontend + Spring Boot backend. The backend fetches the latest headlines per category from a news API, condenses each article to 1–2 sentences with a GenAI API, and stores the article, its media URL and metadata in a database.
+React (Vite, Preact-compiled) frontend + Spring Boot backend, built to run entirely on free plans: **Cloudflare Pages** (site + edge cache), **Render free** (API) and **Upstash** (Redis). No database.
 
 ```
-React (Cloudflare Pages) ──► Spring Boot (Render) ──► News API (NewsAPI / GNews / …)
-                                   │                └► GenAI API (Claude / OpenAI / Gemini / …)
-                                   └► H2 (local) or Postgres (prod)
+Browser ─► Cloudflare Pages ─► /api/* Pages Function (edge cache, 5 min) ─► Render free: Spring Boot
+                                                                               ├─ memory cache (Caffeine)
+                                                                               ├─ Upstash Redis (cache + article store)
+                                                                               ├─► News API (NewsAPI / NewsData / GNews)
+                                                                               └─► GenAI API (Claude / OpenAI / Gemini)
 ```
 
-## UI
+## What it does
 
-News is shown as postcards (air-mail border, stamp, postmark, address block). The **Colours** button switches between 5 themes (Classic, Ocean, Sunset, Forest, Midnight) and lets you pick your own stamp/button and air-mail stripe colours. The choice is saved in the browser; first-time visitors with a dark OS setting start on Midnight. Themes live in `frontend/src/theme.js`.
+1. `GET /api/news?category=technology&country=in&language=hi` returns the latest stories of an *edition* (provider + category + country + language).
+2. If that edition's stored articles are older than `CACHE_MINUTES` (30) the news API is called. Only articles without a summary are sent to the AI, **in the chosen language**, in parallel, newest first (max `MAX_SUMMARIES`, each limited to `SUMMARY_TIMEOUT_SECONDS`).
+3. A story whose AI call fails or times out keeps a trimmed description (`aiProvider = "fallback"`) and is retried on the next refresh. If the news API is down, stored articles are served.
 
-## How it works
+Stored per article: id, title, summary, source, author, category, country, language, publishedAt, **imageUrl** (media), news/AI provider.
 
-1. `GET /api/news?category=technology&country=in&language=hi` checks when that *edition* (category + country + language) was last refreshed.
-2. If it is older than `CACHE_MINUTES` (default 30), the news provider is called.
-3. Only articles not already stored for that edition are summarised **in the chosen language** (max `MAX_SUMMARIES` per refresh, newest first, 4 in parallel), then saved.
-4. If the AI call fails or no AI key is set, the article is stored with a trimmed description (`aiProvider = "fallback"`) so the feed still works.
-5. If the news API is down, stored articles are served.
+## Why it is fast on free plans
 
-Stored per article: url, title, description, summary, source, author, category, country, language, publishedAt, **imageUrl** (media), which news/AI provider produced it, fetchedAt.
+| Problem on the free tier | What the project does |
+|---|---|
+| Render free spins down when idle and a cold JVM boots slowly | No JPA/Hibernate/JDBC/actuator (far fewer classes); lazy bean init; JVM flags for a small CPU (`SerialGC`, C1 only, class-data sharing); `/healthz` is a one-liner. Optional keep-warm ping (below) |
+| Free instances have no persistent disk (H2 would be wiped) | **No database.** Articles live in Upstash Redis (survives spin-downs) with an in-process copy in front |
+| First request per edition = news API + many AI calls | AI calls run in parallel with a time budget; slow ones fall back to the plain description instead of blocking |
+| Upstash command quota / latency | Memory level answers repeat requests with **zero** Redis commands; a cold miss costs 4 commands |
+| Frontend waited for `/api/meta` before the first news request | Country/language lists are static in the bundle, so the news request fires immediately |
+| Cold backend = blank page | Last result per edition is saved in the browser and shown instantly; a "server is waking up" note appears after 5 s |
+| Other visitors / repeat visits hit Render | Cloudflare Pages Function caches `/api/news` at the edge for 5 min, same-origin (no CORS, no extra handshake) |
+| Bundle weight | Preact via `preact/compat` (JS 153 KB → 31 KB, 50 KB → 12 KB gzipped); 2 Latin-only font files instead of 28; typewriter font replaced by the system mono; immutable cache headers for `/assets/*`; first images eager, the rest lazy |
 
-### UI
+## Caching and storage (Redis + memory)
 
-- **Postcard design:** every story is an air-mail postcard with a photo, a category stamp, a postmark, and the summary on ruled paper. A missing or broken image falls back to a patterned card.
-- **Country and language dropdowns** replace the old provider selectors. Defaults come from the browser locale (e.g. `en-IN` → India / English) and are remembered. News provider and AI model are chosen on the server with `NEWS_PROVIDER` and `AI_PROVIDER`.
-- **Colours button:** six themes (Vintage, Ocean, Sunset, Forest, Lavender, Midnight) plus custom accent and background colour pickers. Text colours adjust automatically for contrast. Choices are saved in the browser.
+Every Redis key has a TTL and is built from the **resolved** request parameters, so each distinct value gets its own key (defaults are applied first, values are whitelisted, so no user input reaches a key unchecked):
 
-### Redis cache
-
-Every Redis key has a TTL (`CACHE_MINUTES`, default 30) and is built from the **resolved** request parameters, so each distinct value gets its own key (a missing param and its explicit default share one key; values are whitelisted, so no user input reaches a key unchecked):
-
-| Key | Holds | Built from |
+| Key | Holds | TTL |
 |---|---|---|
-| `news:v1:resp:{newsProvider}:{aiProvider}:{category}:{country}:{language}:{limit}` | JSON list returned to the client | every param that shapes the response |
-| `news:v1:fresh:{newsProvider}:{category}:{country}:{language}` | marker: "upstream news API was called recently" | only the params the upstream call depends on |
+| `news:v2:resp:{newsProvider}:{aiProvider}:{category}:{country}:{language}:{limit}` | JSON list returned to the client | `CACHE_MINUTES` (30) |
+| `news:v2:store:{newsProvider}:{category}:{country}:{language}` | `{fetchedAt, articles[]}`: up to 50 newest articles with metadata, image URL and summaries. This replaces the database | `STORE_HOURS` (24) |
 
-Example: `news:v1:resp:newsapi:anthropic:technology:in:hi:20`. Responses carry an `X-Cache: HIT|MISS` header.
+Example: `news:v2:resp:newsapi:anthropic:technology:in:hi:20`.
 
-- A hit is answered from Redis with no DB or upstream work. A miss reads the DB, calls the news API only if the `fresh` marker has expired, then stores the response.
-- `refresh=true` skips the read, re-fetches, and (if new articles arrived) deletes that edition's cached responses with `SCAN` (never `KEYS`) so no limit/AI variant stays stale.
+Request path: memory hit → return (`X-Cache: HIT`); else Redis hit → promote to memory → return; else load the store (memory → Redis), refresh it from the news API if older than `CACHE_MINUTES`, slice to `limit`, cache the response. `refresh=true` skips the response cache and forces a refresh (stored summaries are still reused); it is sent as `Cache-Control: no-store`.
+
 - Empty and degraded (upstream-down) results are never cached.
-- **Redis is optional.** On any Redis error the app logs once, bypasses Redis for 30 s and keeps working from the DB; the `fresh` marker falls back to memory so an outage can't flood your news API quota. Set `CACHE_ENABLED=false` to turn it off. The Redis health check is disabled on purpose, so a cache outage never makes the service look unhealthy.
+- Memory copies of responses live at most 5 min, so Redis stays the source of truth.
+- **Redis is optional.** On any Redis error the app logs the root cause once, bypasses Redis for 30 s and keeps working from memory. `REDIS_ENABLED=false` runs memory-only. Without Redis, data is lost whenever Render restarts or sleeps, so editions are re-fetched (and re-summarised) after a wake-up.
+- The stored articles are a rolling window, not permanent history: they expire after `STORE_HOURS`. If you later need permanent history, add a database again behind `NewsCache`.
+- Inspect: `redis-cli -u "$REDIS_URL" --scan --pattern 'news:v2:*'`, then `ttl <key>`.
 
-Inspect it locally: `redis-cli --scan --pattern 'news:v1:*'` and `redis-cli ttl <key>`.
-
-### API
+## API
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/meta` | Categories, countries, languages, defaults, providers (and whether each has a key) |
-| `GET /api/news?category=&country=&language=&refresh=&limit=` | Articles for an edition. All params optional; `newsProvider` / `aiProvider` can override the server defaults |
-| `GET /actuator/health` | Health check |
+| `GET /api/news?category=&country=&language=&refresh=&limit=` | Articles for an edition. All params optional; `newsProvider` / `aiProvider` override the server defaults |
+| `GET /api/meta` | Categories, countries, languages, defaults, providers and whether each has a key |
+| `GET /healthz` | Liveness (used by Render and keep-warm pings) |
 
-Categories: general, business, technology, science, health, sports, entertainment. Countries and languages are lower-case ISO codes (`in`, `hi`); the lists live in `NewsService.java`.
+Categories: general, business, technology, science, health, sports, entertainment. Countries and languages are lower-case ISO codes. **The allowed lists exist twice** — `NewsService.java` and `frontend/src/lib/options.js` — keep them in sync.
 
-**Provider support differs:** NewsAPI filters by country only (language is applied to the summary, not the source), while GNews and NewsData filter by both. Not every provider covers every country (for example NewsAPI has no Spain); an unsupported pick comes back as a 502 with the provider's message.
+Provider support differs: NewsAPI filters by country only (language then only affects the summary); GNews and NewsData filter by both. Not every provider covers every country (e.g. NewsAPI has no Spain); an unsupported pick returns a 502 with the provider's message.
+
+## UI
+
+- **Postcard design:** air-mail border, photo, perforated category stamp, postmark, summary on ruled paper. A missing/broken image falls back to a patterned card.
+- **Country and language dropdowns**, defaulted from the browser locale and remembered.
+- **Colours button:** six themes plus custom accent and background pickers, with automatic text-contrast. Saved in the browser.
 
 ## Run locally
 
-Needs Java 17+, Maven and Node 18+. Redis is optional locally: `docker compose up -d redis` (or set `CACHE_ENABLED=false`).
+Needs Java 17+, Maven and Node 18+. Redis is optional (`docker compose up -d redis`, or `REDIS_ENABLED=false`).
 
 ```bash
-# Backend (http://localhost:8080) — set at least one news key; AI key is optional
+# Backend (http://localhost:8080)
 cd backend
 export NEWSAPI_KEY=...            # https://newsapi.org
-export ANTHROPIC_API_KEY=...      # or OPENAI_API_KEY / GEMINI_API_KEY with AI_PROVIDER=openai|gemini
+export ANTHROPIC_API_KEY=...      # optional; or OPENAI_API_KEY / GEMINI_API_KEY with AI_PROVIDER=openai|gemini
 mvn spring-boot:run
 
-# Frontend (http://localhost:5173)
+# Frontend (http://localhost:5173, /api is proxied to :8080)
 cd frontend
-cp .env.example .env
 npm install && npm run dev
 ```
 
-Local data is stored in `backend/data/` (H2 file DB). `mvn test` runs an end-to-end test with fake providers (no keys needed).
+`mvn test` runs an end-to-end test with fake providers and a Redis-mocked cache test; no keys or servers needed.
 
 ## Configuration (backend env vars)
 
@@ -84,105 +93,73 @@ Local data is stored in `backend/data/` (H2 file DB). `mvn test` runs an end-to-
 | `NEWS_PROVIDER` | `newsapi` | `newsapi`, `newsdata` or `gnews` |
 | `AI_PROVIDER` | `anthropic` | `anthropic`, `openai` or `gemini` |
 | `NEWSAPI_KEY`, `NEWSDATA_KEY`, `GNEWS_KEY` | – | News API keys |
-| `DEFAULT_COUNTRY`, `DEFAULT_LANGUAGE` | `us`, `en` | Used when a request names none |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | – | GenAI keys |
-| `ANTHROPIC_MODEL`, `OPENAI_MODEL`, `GEMINI_MODEL` | see `application.yml` | Change model without code changes. Check the model name is valid for your account |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | – | GenAI keys. Without one, plain descriptions are used |
+| `ANTHROPIC_MODEL`, `OPENAI_MODEL`, `GEMINI_MODEL` | see `application.yml` | Check the model name is valid for your account |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Point at Groq, OpenRouter, Ollama, etc. |
-| `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated frontend origins, no trailing slash. Wildcards like `https://*.pages.dev` work |
-| `REDIS_URL` | `redis://localhost:6379` | `redis://` or `rediss://` (TLS) URL |
-| `CACHE_ENABLED` | `true` | `false` disables Redis (the app then uses only the DB + in-memory markers) |
-| `CACHE_PREFIX` | `news:v1` | Prefix of every key; change it to invalidate everything or to share one Redis |
-| `CACHE_MINUTES` | `30` | TTL of every Redis key; also the per-edition refresh interval (protects your API quotas) |
-| `MAX_SUMMARIES` | `10` | AI calls per refresh |
-| `DB_URL`, `DB_USER`, `DB_PASSWORD` | H2 file | JDBC URL for Postgres in production |
+| `REDIS_URL` | `redis://localhost:6379` | Upstash needs `rediss://default:<password>@<host>:6379` |
+| `REDIS_ENABLED` | `true` | `false` = memory only |
+| `REDIS_TIMEOUT`, `REDIS_CONNECT_TIMEOUT` | `1500ms`, `3s` | Raise for a far-away Redis |
+| `CACHE_PREFIX` | `news:v2` | Prefix of every key |
+| `CACHE_MINUTES` | `30` | Response TTL and how long before the news API is called again |
+| `STORE_HOURS` | `24` | How long stored articles are kept |
+| `MAX_SUMMARIES` | `8` | AI calls per refresh |
+| `SUMMARY_TIMEOUT_SECONDS` | `8` | Slower AI calls are abandoned (fallback summary, retried next time) |
+| `DEFAULT_COUNTRY`, `DEFAULT_LANGUAGE` | `us`, `en` | Used when a request names none |
+| `CORS_ORIGINS` | `http://localhost:5173` | Only needed when the browser calls the backend directly |
 
 ## Adding another news source or AI tool
 
-- **News source:** create a class implementing `NewsProvider` (see `GNewsProvider.java`, ~40 lines) and annotate it `@Component`. Add its key to `application.yml`. It appears in `/api/meta` and the UI dropdown automatically.
-- **AI tool:** extend `AbstractAiSummarizer`, implement `complete(system, user)` (see `OpenAiSummarizer.java`) and annotate `@Component`.
+- **News source:** implement `NewsProvider` (see `GNewsProvider.java`, ~40 lines), annotate `@Component`, add its key to `application.yml`.
+- **AI tool:** extend `AbstractAiSummarizer`, implement `complete(system, user)` (see `OpenAiSummarizer.java`), annotate `@Component`.
 - Any OpenAI-compatible service needs no code: set `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`.
 
 ---
 
-# Deployment
+# Deployment (all free plans)
 
-Deploy the **backend first** (you need its URL for the frontend), then the frontend, then come back and set `CORS_ORIGINS` on the backend. Push this repo to GitHub first.
+Order: Upstash → Render → Cloudflare Pages. Push the repo to GitHub first.
 
-## 1. Backend on Render
+## 1. Redis on Upstash
 
-1. Sign in at render.com and connect your GitHub account.
-2. **New → Web Service →** select the repo.
-3. Settings:
-   - **Language / Runtime:** Docker
-   - **Root Directory:** `backend` (the Dockerfile lives there; Render builds from it)
-   - **Instance type:** Free (or paid, see notes)
-   - **Advanced → Health Check Path:** `/actuator/health`
-4. **Environment variables** (Advanced → Add): `NEWS_PROVIDER`, `AI_PROVIDER`, `NEWSAPI_KEY`, `ANTHROPIC_API_KEY` (and any other keys). Leave `PORT` alone — Render sets it and the app reads it.
-5. **Create Web Service.** The first build takes a few minutes. When it shows *Live*, open `https://<your-service>.onrender.com/actuator/health` — expect `{"status":"UP"}` — then `/api/meta`.
+1. Create a Redis database at upstash.com. **Choose the region closest to your Render region** (every cache call is a network round trip).
+2. Copy the **TLS** connection string: `rediss://default:<password>@<name>.upstash.io:6379` (two s's; Upstash accepts TLS only).
+3. Test: `redis-cli -u "rediss://default:<password>@<name>.upstash.io:6379" ping` → `PONG`.
+4. Check Upstash's current free-tier command and storage limits. A busy site mostly stays within memory/edge caches, but every cold miss costs a few commands.
 
-Alternative: **New → Blueprint** uses the included `render.yaml` and prompts for each secret.
+## 2. Backend on Render (free)
 
-### Add the Redis cache
+1. **New → Web Service →** your repo. **Runtime:** Docker. **Root Directory:** `backend`. **Instance type:** Free. **Health Check Path:** `/healthz`.
+2. **Environment variables:** `NEWSAPI_KEY` (or the key of the provider you choose + `NEWS_PROVIDER`), `ANTHROPIC_API_KEY` (or another AI key + `AI_PROVIDER`), `REDIS_URL`. Leave `PORT` alone.
+3. Create it and open `https://<service>.onrender.com/healthz` → `ok`. (`render.yaml` does the same via **New → Blueprint**.)
+4. Pick the Render region nearest your users and your Upstash database (Singapore suits India).
 
-- **Blueprint:** `render.yaml` already creates a Key Value instance (`news-cache`, internal-only) and wires its URL into `REDIS_URL`.
-- **Manual:** create **New → Key Value** (same region as the web service, `ipAllowList` empty = internal only), copy its **Internal** URL (`redis://red-…:6379`) and set it as `REDIS_URL` on the web service.
-- Free Key Value instances are small (about 25 MB when I checked), keep data in memory only and don't persist it. That suits a cache; check current limits on Render's pricing page. Each response is a few KB, so this holds a lot of editions.
-- Without `REDIS_URL` on Render the default `localhost:6379` is unreachable: the app still works, it just logs a warning and skips the cache. Set `CACHE_ENABLED=false` to silence that.
+Free-plan facts to design around: instances spin down after a period of inactivity, and have no SSH, scaling, one-off jobs or persistent disk. That is why this app keeps nothing on disk.
 
-### Using Upstash (or any hosted Redis) instead
+### Keep it warm (optional)
 
-1. In the Upstash console open your database and copy the **TLS** connection string. It looks like `rediss://default:<password>@<name>.upstash.io:6379`.
-2. **The scheme must be `rediss://` (two s's).** Upstash only accepts TLS, and `redis://` fails with "Unable to connect to Redis". Also make sure the password is included.
-3. Set it as `REDIS_URL` on Render (or locally). Don't commit it; it contains the password.
-4. Test it from any machine first: `redis-cli -u "rediss://default:<password>@<name>.upstash.io:6379" ping` should print `PONG`.
-5. If it still fails, read the `cause:` part of the warning in the log. `Connection timed out` / `Timeout` → raise `REDIS_CONNECT_TIMEOUT` (default 3s). `SSLHandshakeException` or `connection reset` → wrong scheme. `WRONGPASS` / `NOAUTH` → bad password.
-6. Pick the Upstash region closest to your Render region. Each cache call is a network round trip.
+A free external monitor (UptimeRobot, cron-job.org, …) requesting `https://<service>.onrender.com/healthz` every ~5–10 minutes prevents most spin-downs. Check Render's current free-tier rules first: free web services draw on a monthly instance-hour allowance, and an always-awake service can use nearly all of it, so this suits a single service. Without a pinger the first visit after idle waits for a cold start (the UI explains this); the edge cache and saved stories hide it for most visits.
 
-### Make storage persistent (recommended)
+## 3. Frontend on Cloudflare Pages (free)
 
-Without `DB_URL` the app uses a file-based H2 DB inside the container, which is **wiped on every redeploy and restart** on Render's free tier. For real persistence use Postgres:
+1. **Workers & Pages → Create → Pages → Connect to Git →** your repo.
+2. **Root directory:** `frontend`. **Build command:** `npm run build`. **Build output directory:** `dist`.
+3. **Settings → Variables and Secrets (Production, and Preview if used):** add **`BACKEND_URL`** = `https://<service>.onrender.com` (no trailing slash). This is a *runtime* variable read by the Pages Function in `frontend/functions/api/[[path]].js`; no rebuild is needed when it changes, but redeploy once after adding it.
+4. Deploy. The site calls same-origin `/api/...`; the Function forwards to Render and caches `GET /api/news` at the edge for 5 minutes (browsers keep it 1 minute; `refresh=true` is never cached). Responses carry `X-Edge: HIT|MISS` and `X-Cache`.
+5. Check Cloudflare's current Pages Functions limits for the free plan.
 
-1. Create a Postgres database on Render (**New → PostgreSQL**) or on Neon/Supabase. Check current free-tier limits first; Render's free Postgres has had an expiry window.
-2. Take the connection details and set on the web service:
-   - `DB_URL` = `jdbc:postgresql://<host>:5432/<dbname>` (add `?sslmode=require` for external hosts)
-   - `DB_USER`, `DB_PASSWORD`
-   
-   A `postgresql://user:pass@host/db` URL from the dashboard must be split into these three values — Spring needs the `jdbc:` form.
-3. Tables are created automatically on first start (`ddl-auto: update`).
+CLI alternative: `cd frontend && npm run build && npx wrangler pages deploy dist` (set `BACKEND_URL` in the project settings).
 
-### Free-tier notes
-
-- Free web services spin down after ~15 minutes idle; the first request after that can take around a minute while the JVM starts. The frontend retries once, but expect a slow first load. A paid instance avoids this.
-- The JVM is capped via `JAVA_TOOL_OPTIONS` in the Dockerfile to fit 512 MB.
-
-## 2. Frontend on Cloudflare Pages
-
-1. In the Cloudflare dashboard go to **Workers & Pages → Create → Pages → Connect to Git** and select the repo.
-2. Build settings:
-   - **Framework preset:** Vite (or None)
-   - **Root directory:** `frontend`
-   - **Build command:** `npm run build`
-   - **Build output directory:** `dist`
-3. **Environment variables** (Production, and Preview if you use previews):
-   - `VITE_API_BASE_URL` = `https://<your-service>.onrender.com` (no trailing slash)
-   
-   Vite inlines this at **build time**, so after changing it you must trigger a new deployment.
-4. **Save and Deploy.** You get `https://<project>.pages.dev`.
-
-CLI alternative (no Git): `cd frontend && VITE_API_BASE_URL=https://<service>.onrender.com npm run build && npx wrangler pages deploy dist`.
-
-## 3. Connect them (CORS)
-
-On Render, set `CORS_ORIGINS` to your Pages URL, e.g. `https://briefly.pages.dev` (several allowed, comma-separated; for preview deployments add `https://*.briefly.pages.dev`). Render redeploys automatically. Reload the site — you should see headlines.
+**Direct mode (no Function):** set `VITE_API_BASE_URL=https://<service>.onrender.com` at build time and `CORS_ORIGINS=https://<project>.pages.dev` on Render. You lose edge caching and same-origin.
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| Browser console: CORS error | `CORS_ORIGINS` missing or has a trailing slash / wrong scheme |
-| "Couldn't load news" with 400 `not configured` | The selected provider has no API key env var on Render |
-| Empty page, requests go to `localhost:8080` | `VITE_API_BASE_URL` not set at build time; set it and redeploy |
-| 502 with provider message | News API rate limit or bad key. NewsAPI's free plan is development-only, and plan terms change, so check them before launching publicly |
-| Summaries look like plain descriptions | AI key missing/invalid or model name wrong — check Render logs for `AI summary failed` |
-| New country/language shows nothing after upgrading an older local copy | Old H2 rows have no country/language. Stop the app and delete `backend/data/` |
-| Articles vanish after redeploy | You are on the H2 file DB; configure Postgres as above |
+| First load after idle takes ~a minute | Render cold start. Add the keep-warm pinger; the UI shows a "waking up" note |
+| `BACKEND_URL is not set` error in the UI | Add the variable in Pages settings and redeploy |
+| 504 "did not answer in time" | Backend still booting; retry. Check the Render logs |
+| `Redis unavailable … (cause: …)` in Render logs | `Timeout` → raise `REDIS_CONNECT_TIMEOUT` / pick a closer region; `SSL…`/reset → use `rediss://`; `WRONGPASS` → bad password. The app keeps working without Redis |
+| 400 `not configured` | The selected provider has no key env var on Render |
+| 502 with a provider message | Rate limit, bad key, or country/language not supported by that provider |
+| Summaries look like plain descriptions | AI key missing/invalid, model name wrong, or calls exceeded `SUMMARY_TIMEOUT_SECONDS`. Look for `AI summary failed` in the logs |
+| Stories vanish after a restart | Expected without Redis (memory only), or after `STORE_HOURS` |

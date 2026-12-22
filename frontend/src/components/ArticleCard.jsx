@@ -29,7 +29,7 @@ function Postmark({ iso }) {
   );
 }
 
-export default function ArticleCard({ article }) {
+export default function ArticleCard({ article, index = 0 }) {
   const [imgOk, setImgOk] = useState(Boolean(article.imageUrl));
   const { title, summary, url, imageUrl, sourceName, publishedAt, aiProvider, category, language } = article;
   const style = CATEGORY_STYLE[category] || CATEGORY_STYLE.general;
@@ -43,7 +43,12 @@ export default function ArticleCard({ article }) {
             <img
               src={imageUrl}
               alt=""
-              loading="lazy"
+              width="600"
+              height="400"
+              decoding="async"
+              // first row loads right away (and the very first image first); the rest wait until scrolled near
+              loading={index < 2 ? 'eager' : 'lazy'}
+              fetchPriority={index === 0 ? 'high' : undefined}
               referrerPolicy="no-referrer"
               onError={() => setImgOk(false)}
             />

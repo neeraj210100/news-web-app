@@ -1,9 +1,13 @@
 package com.example.newsapp.service;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -14,6 +18,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -21,32 +26,35 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
-import com.example.newsapp.model.Article;
 import com.example.newsapp.model.ArticleDto;
+import com.example.newsapp.model.EditionStore;
 import com.example.newsapp.provider.AiSummarizer;
 import com.example.newsapp.provider.NewsProvider;
 import com.example.newsapp.provider.ProviderException;
 import com.example.newsapp.provider.RawArticle;
-import com.example.newsapp.repo.ArticleRepository;
 
+/**
+ * No database: articles live in an {@link EditionStore} per edition (provider + category + country
+ * + language), kept in Redis and in process memory by {@link NewsCache}.
+ */
 @Service
 public class NewsService {
 
     private static final Logger log = LoggerFactory.getLogger(NewsService.class);
 
+    private static final String FALLBACK = "fallback";
+
     public static final Set<String> CATEGORIES = new LinkedHashSet<>(
             List.of("general", "business", "technology", "science", "health", "sports", "entertainment"));
 
-    /** Editions offered in the UI. Not every news provider supports every country. */
+    /** Editions offered in the UI (mirrored in frontend/src/lib/options.js). Not every news provider supports every country. */
     public static final Set<String> COUNTRIES = new LinkedHashSet<>(
             List.of("us", "gb", "in", "au", "ca", "ie", "sg", "nz", "za", "de", "fr", "it", "es", "nl",
                     "se", "no", "ch", "pt", "jp", "br", "mx", "ae"));
 
-    /** Summary languages offered in the UI. */
+    /** Summary languages offered in the UI (mirrored in frontend/src/lib/options.js). */
     public static final Set<String> LANGUAGES = new LinkedHashSet<>(
             List.of("en", "hi", "ta", "te", "ml", "mr", "es", "fr", "de", "it", "pt", "nl", "ru", "ja", "zh", "ar"));
 
@@ -57,23 +65,28 @@ public class NewsService {
                        List<ProviderInfo> newsProviders, List<ProviderInfo> aiProviders,
                        String defaultNewsProvider, String defaultAiProvider) {}
 
-    private final ArticleRepository repo;
+    private static final Comparator<RawArticle> RAW_NEWEST_FIRST =
+            Comparator.comparing(RawArticle::publishedAt, Comparator.nullsLast(Comparator.reverseOrder()));
+    private static final Comparator<ArticleDto> DTO_NEWEST_FIRST =
+            Comparator.comparing(ArticleDto::publishedAt, Comparator.nullsLast(Comparator.reverseOrder()));
+
     private final Map<String, NewsProvider> newsProviders;
     private final Map<String, AiSummarizer> aiProviders;
     private final ExecutorService executor;
+    private final NewsCache cache;
     private final String defaultNews;
     private final String defaultAi;
     private final String defaultCountry;
     private final String defaultLanguage;
-    private final Duration cacheTtl;
+    private final Duration freshFor;
     private final int maxSummaries;
+    private final Duration summaryTimeout;
+    private final int storeMax;
     private final int fetchSize;
 
-    private final NewsCache cache;
     private final Map<String, ReentrantLock> locks = new ConcurrentHashMap<>();
 
-    public NewsService(ArticleRepository repo,
-                       List<NewsProvider> newsProviders,
+    public NewsService(List<NewsProvider> newsProviders,
                        List<AiSummarizer> aiProviders,
                        ExecutorService summaryExecutor,
                        NewsCache cache,
@@ -83,8 +96,9 @@ public class NewsService {
                        @Value("${app.default-language}") String defaultLanguage,
                        @Value("${app.cache-minutes}") long cacheMinutes,
                        @Value("${app.max-summaries-per-refresh}") int maxSummaries,
+                       @Value("${app.summary-timeout-seconds}") long summaryTimeoutSeconds,
+                       @Value("${app.store-max-articles}") int storeMax,
                        @Value("${app.fetch-size}") int fetchSize) {
-        this.repo = repo;
         this.newsProviders = newsProviders.stream().collect(Collectors.toMap(NewsProvider::id, Function.identity()));
         this.aiProviders = aiProviders.stream().collect(Collectors.toMap(AiSummarizer::id, Function.identity()));
         this.executor = summaryExecutor;
@@ -93,8 +107,10 @@ public class NewsService {
         this.defaultAi = defaultAi;
         this.defaultCountry = defaultCountry.toLowerCase();
         this.defaultLanguage = defaultLanguage.toLowerCase();
-        this.cacheTtl = Duration.ofMinutes(cacheMinutes);
+        this.freshFor = Duration.ofMinutes(cacheMinutes);
         this.maxSummaries = maxSummaries;
+        this.summaryTimeout = Duration.ofSeconds(summaryTimeoutSeconds);
+        this.storeMax = storeMax;
         this.fetchSize = fetchSize;
     }
 
@@ -111,9 +127,13 @@ public class NewsService {
     }
 
     /**
-     * Returns stored articles for a category / country / language. If that edition has not been
-     * refreshed recently (or {@code refresh} is set) the news API is called first and new articles
-     * are summarised (in the chosen language) and stored. Stored articles are never re-summarised.
+     * Request flow:
+     * <ol>
+     *   <li>response cache hit (memory, then Redis) → return it;</li>
+     *   <li>otherwise load the edition store; if it is older than CACHE_MINUTES (or {@code refresh}),
+     *       call the news API, summarise only articles that don't have a summary yet, and save the store;</li>
+     *   <li>slice to {@code limit}, cache that response, return it.</li>
+     * </ol>
      */
     public NewsResult getNews(String category, String country, String language,
                               String newsId, String aiId, boolean refresh, int limit) {
@@ -125,34 +145,38 @@ public class NewsService {
 
         // Keys are built from the *resolved* values, so every distinct combination has its own key.
         String respKey = cache.responseKey(news.id(), ai == null ? "none" : ai.id(), cat, ctry, lang, limit);
-        String editionKey = cache.editionKey(news.id(), cat, ctry, lang);
+        String storeKey = cache.storeKey(news.id(), cat, ctry, lang);
 
         if (!refresh) {
             Optional<List<ArticleDto>> hit = cache.getResponse(respKey);
             if (hit.isPresent()) return new NewsResult(hit.get(), true);
         }
 
-        ReentrantLock lock = locks.computeIfAbsent(editionKey, k -> new ReentrantLock());
+        ReentrantLock lock = locks.computeIfAbsent(storeKey, k -> new ReentrantLock());
         lock.lock(); // one refresh per edition at a time, so concurrent users don't pay twice
         try {
             if (!refresh) { // another request may have filled the cache while we waited
                 Optional<List<ArticleDto>> hit = cache.getResponse(respKey);
                 if (hit.isPresent()) return new NewsResult(hit.get(), true);
             }
+
+            EditionStore store = cache.getStore(storeKey).orElse(null);
             boolean degraded = false;
-            if (refresh || !cache.isFresh(editionKey)) {
+            boolean stale = refresh || store == null || store.fetchedAt().plus(freshFor).isBefore(Instant.now());
+            if (stale) {
                 try {
-                    int added = refresh(cat, ctry, lang, news, ai);
-                    cache.markFresh(editionKey);
-                    if (added > 0) cache.evictEdition(news.id(), cat, ctry, lang);
+                    store = refreshStore(cat, ctry, lang, news, ai, store);
+                    cache.putStore(storeKey, store);
                 } catch (ProviderException e) {
                     // Serve what we already have if the upstream is down.
-                    if (stored(cat, ctry, lang, 1).isEmpty()) throw e;
+                    if (store == null || store.articles().isEmpty()) throw e;
                     degraded = true;
-                    log.warn("Refresh failed for {}, serving stored articles: {}", editionKey, e.getMessage());
+                    log.warn("Refresh failed for {}, serving stored articles: {}", storeKey, e.getMessage());
                 }
             }
-            List<ArticleDto> out = stored(cat, ctry, lang, limit).stream().map(ArticleDto::from).toList();
+
+            List<ArticleDto> all = store.articles();
+            List<ArticleDto> out = List.copyOf(all.subList(0, Math.min(limit, all.size())));
             if (!degraded) cache.putResponse(respKey, out); // never cache a degraded answer
             return new NewsResult(out, false);
         } finally {
@@ -160,77 +184,61 @@ public class NewsService {
         }
     }
 
-    private List<Article> stored(String cat, String country, String lang, int limit) {
-        return repo.findByCategoryAndCountryAndLanguageOrderByPublishedAtDesc(cat, country, lang, PageRequest.of(0, limit));
-    }
-
-    private static String require(String value, String fallback, Set<String> allowed, String what) {
-        String v = value == null || value.isBlank() ? fallback : value.trim().toLowerCase();
-        if (!allowed.contains(v)) {
-            throw new IllegalArgumentException("Unknown " + what + " '" + value + "'. Use one of " + allowed);
-        }
-        return v;
-    }
-
-    /** Fetches, summarises and stores new articles. Returns how many were stored. */
-    private int refresh(String cat, String country, String lang, NewsProvider news, AiSummarizer ai) {
+    /**
+     * Calls the news API and merges the result into the previous store. Articles that already have
+     * an AI summary are reused as they are; only new ones (and earlier fallbacks, when AI is now
+     * available) are summarised, newest first, within the per-refresh cap and the time budget.
+     */
+    private EditionStore refreshStore(String cat, String country, String lang, NewsProvider news,
+                                      AiSummarizer ai, EditionStore previous) {
         List<RawArticle> raw = news.fetchTopHeadlines(cat, country, lang, fetchSize);
+
+        Map<String, ArticleDto> merged = new LinkedHashMap<>();
+        if (previous != null) for (ArticleDto a : previous.articles()) merged.put(a.url(), a);
 
         Map<String, RawArticle> byUrl = new LinkedHashMap<>();
         for (RawArticle r : raw) if (r.url().length() <= 1024) byUrl.putIfAbsent(r.url(), r);
-        if (byUrl.isEmpty()) return 0;
-
-        Set<String> known = repo.findByUrlInAndCountryAndLanguage(byUrl.keySet(), country, lang)
-                .stream().map(Article::getUrl).collect(Collectors.toSet());
-        List<RawArticle> fresh = byUrl.values().stream()
-                .filter(r -> !known.contains(r.url()))
-                .sorted(Comparator.comparing(RawArticle::publishedAt, Comparator.nullsLast(Comparator.reverseOrder())))
-                .toList();
-        if (fresh.isEmpty()) return 0;
+        List<RawArticle> ordered = byUrl.values().stream().sorted(RAW_NEWEST_FIRST).toList();
 
         String languageName = Locale.forLanguageTag(lang).getDisplayLanguage(Locale.ENGLISH);
+        List<RawArticle> toSummarise = new ArrayList<>();
+        List<CompletableFuture<String>> futures = new ArrayList<>();
+        int budget = ai == null ? 0 : maxSummaries;
 
-        // Summarise the newest articles in parallel (capped to control cost).
-        List<CompletableFuture<String>> summaries = new ArrayList<>();
-        for (int i = 0; i < fresh.size(); i++) {
-            RawArticle r = fresh.get(i);
-            if (ai != null && i < maxSummaries) {
-                summaries.add(CompletableFuture.supplyAsync(() -> summarizeSafely(ai, r, languageName), executor));
-            } else {
-                summaries.add(CompletableFuture.completedFuture(null));
+        for (RawArticle r : ordered) {
+            ArticleDto old = merged.get(r.url());
+            boolean needsAi = old == null || FALLBACK.equals(old.aiProvider());
+            if (needsAi && budget > 0) {
+                budget--;
+                toSummarise.add(r);
+                // Summarise in parallel; anything slower than the budget is abandoned (null → fallback)
+                futures.add(CompletableFuture.supplyAsync(() -> summarizeSafely(ai, r, languageName), executor)
+                        .completeOnTimeout(null, summaryTimeout.toMillis(), TimeUnit.MILLISECONDS));
+            } else if (old == null) {
+                merged.put(r.url(), toDto(r, cat, country, lang, news, null, null));
             }
         }
 
-        Instant now = Instant.now();
-        int saved = 0;
-        for (int i = 0; i < fresh.size(); i++) {
-            RawArticle r = fresh.get(i);
-            String aiSummary = summaries.get(i).join();
-            Article a = new Article();
-            a.setUrl(r.url());
-            a.setTitle(cut(r.title(), 1000));
-            a.setDescription(cut(r.description(), 2000));
-            a.setSummary(aiSummary != null ? cut(aiSummary, 2000) : fallbackSummary(r));
-            a.setAiProvider(aiSummary != null ? ai.id() : "fallback");
-            a.setSourceName(cut(r.sourceName(), 255));
-            a.setAuthor(cut(r.author(), 255));
-            a.setCategory(cat);
-            a.setCountry(country);
-            a.setLanguage(lang);
-            a.setPublishedAt(r.publishedAt());
-            a.setImageUrl(r.imageUrl() != null && r.imageUrl().length() <= 1024 ? r.imageUrl() : null);
-            a.setNewsProvider(news.id());
-            a.setFetchedAt(now);
-            try {
-                repo.save(a);
-                saved++;
-            } catch (DataIntegrityViolationException dup) {
-                log.debug("Article already stored: {}", r.url());
-            }
+        for (int i = 0; i < toSummarise.size(); i++) {
+            RawArticle r = toSummarise.get(i);
+            String summary = futures.get(i).join();
+            if (summary == null && merged.containsKey(r.url())) continue; // keep the earlier fallback entry
+            merged.put(r.url(), toDto(r, cat, country, lang, news, summary, ai));
         }
-        log.info("Stored {} new '{}' articles for {}/{} from {} (AI: {})", saved, cat, country, lang,
-                news.id(), ai == null ? "none" : ai.id());
-        return saved;
+
+        List<ArticleDto> all = merged.values().stream().sorted(DTO_NEWEST_FIRST).limit(storeMax).toList();
+        log.info("Edition {}/{}/{} refreshed from {}: {} stored, {} summarised (AI: {})", cat, country, lang,
+                news.id(), all.size(), toSummarise.size(), ai == null ? "none" : ai.id());
+        return new EditionStore(Instant.now(), all);
+    }
+
+    private static ArticleDto toDto(RawArticle r, String cat, String country, String lang, NewsProvider news,
+                                    String aiSummary, AiSummarizer ai) {
+        String summary = aiSummary != null ? cut(aiSummary, 2000) : fallbackSummary(r);
+        String image = r.imageUrl() != null && r.imageUrl().length() <= 1024 ? r.imageUrl() : null;
+        return new ArticleDto(idFor(r.url()), cut(r.title(), 1000), summary, r.url(), image,
+                cut(r.sourceName(), 255), cut(r.author(), 255), cat, country, lang, r.publishedAt(),
+                news.id(), aiSummary != null ? ai.id() : FALLBACK);
     }
 
     private String summarizeSafely(AiSummarizer ai, RawArticle r, String languageName) {
@@ -262,6 +270,24 @@ public class NewsService {
 
     private static String cut(String s, int max) {
         return s == null ? null : s.length() <= max ? s : s.substring(0, max);
+    }
+
+    /** Stable, URL-derived id (first 8 bytes of SHA-256, hex). */
+    static String idFor(String url) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(url.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 8);
+        } catch (NoSuchAlgorithmException e) {
+            return Integer.toHexString(url.hashCode());
+        }
+    }
+
+    private static String require(String value, String fallback, Set<String> allowed, String what) {
+        String v = value == null || value.isBlank() ? fallback : value.trim().toLowerCase();
+        if (!allowed.contains(v)) {
+            throw new IllegalArgumentException("Unknown " + what + " '" + value + "'. Use one of " + allowed);
+        }
+        return v;
     }
 
     private NewsProvider pickNews(String id) {

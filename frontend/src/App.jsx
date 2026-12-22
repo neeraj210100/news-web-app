@@ -1,20 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchMeta, fetchNews } from './api.js';
+import { fetchNews } from './api.js';
 import ArticleCard from './components/ArticleCard.jsx';
 import ThemePicker from './components/ThemePicker.jsx';
-import { CATEGORY_STYLE, categoryLabel, countryLabel, countryName, detectDefaults, languageLabel } from './lib/labels.js';
+import {
+  CATEGORY_STYLE, SORTED_COUNTRIES, categoryLabel, countryLabel, detectDefaults, languageLabel,
+} from './lib/labels.js';
+import { OPTIONS } from './lib/options.js';
 import { usePrefs } from './lib/prefs.js';
+import { readSaved, writeSaved } from './lib/saved.js';
 import { DEFAULT_THEME, readableOn } from './lib/themes.js';
 
-const FALLBACK_CATEGORIES = Object.keys(CATEGORY_STYLE);
+const SLOW_AFTER_MS = 5000;
 
 export default function App() {
   const [prefs, updatePrefs] = usePrefs();
-  const [meta, setMeta] = useState(null);
-  const [metaError, setMetaError] = useState(null);
   const [category, setCategory] = useState('general');
   const [articles, setArticles] = useState([]);
+  const [showingSaved, setShowingSaved] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [slow, setSlow] = useState(false);
   const [error, setError] = useState(null);
   const abortRef = useRef(null);
 
@@ -29,28 +33,10 @@ export default function App() {
     set('--on-bg', prefs.bg && readableOn(prefs.bg));
   }, [prefs.theme, prefs.accent, prefs.bg]);
 
-  // ---- meta (categories, countries, languages). Retries once: free hosts may be asleep. ----
-  const loadMeta = useCallback(() => {
-    const ctrl = new AbortController();
-    setMetaError(null);
-    fetchMeta(ctrl.signal)
-      .catch((e) => (e.name === 'AbortError' ? Promise.reject(e) : fetchMeta(ctrl.signal)))
-      .then(setMeta)
-      .catch((e) => e.name !== 'AbortError' && setMetaError(e.message));
-    return () => ctrl.abort();
-  }, []);
-
-  useEffect(() => loadMeta(), [loadMeta]);
-
   // ---- effective country / language: saved choice, else from the browser locale ----
-  const defaults = useMemo(() => (meta ? detectDefaults(meta) : null), [meta]);
-  const country = meta && meta.countries.includes(prefs.country) ? prefs.country : defaults?.country;
-  const language = meta && meta.languages.includes(prefs.language) ? prefs.language : defaults?.language;
-
-  const countryOptions = useMemo(
-    () => (meta ? [...meta.countries].sort((a, b) => countryName(a).localeCompare(countryName(b))) : []),
-    [meta]
-  );
+  const defaults = useMemo(() => detectDefaults(), []);
+  const country = OPTIONS.countries.includes(prefs.country) ? prefs.country : defaults.country;
+  const language = OPTIONS.languages.includes(prefs.language) ? prefs.language : defaults.language;
 
   const load = useCallback(
     async (refresh = false) => {
@@ -58,27 +44,39 @@ export default function App() {
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       setLoading(true);
+      setSlow(false);
       setError(null);
+      const slowTimer = setTimeout(() => setSlow(true), SLOW_AFTER_MS);
       try {
-        setArticles(await fetchNews({ category, country, language, refresh }, ctrl.signal));
+        const data = await fetchNews({ category, country, language, refresh }, ctrl.signal);
+        setArticles(data);
+        setShowingSaved(false);
+        writeSaved(category, country, language, data);
       } catch (e) {
         if (e.name === 'AbortError') return;
-        setArticles([]);
         setError(e.message);
+        // keep showing saved stories (if any) instead of an empty page
       } finally {
-        if (abortRef.current === ctrl) setLoading(false);
+        clearTimeout(slowTimer);
+        if (abortRef.current === ctrl) {
+          setLoading(false);
+          setSlow(false);
+        }
       }
     },
     [category, country, language]
   );
 
+  // On every edition change: show what we saved last time immediately, then fetch the latest.
   useEffect(() => {
-    if (!country || !language) return undefined; // wait until meta is known
+    const saved = readSaved(category, country, language);
+    setArticles(saved || []);
+    setShowingSaved(Boolean(saved));
     load(false);
     return () => abortRef.current?.abort();
-  }, [load, country, language]);
+  }, [load, category, country, language]);
 
-  const showSkeleton = (loading && articles.length === 0 && !error) || (!meta && !metaError);
+  const noArticles = articles.length === 0;
 
   return (
     <div className="app">
@@ -92,31 +90,21 @@ export default function App() {
         <div className="controls">
           <label className="field">
             <span>Country</span>
-            <select
-              value={country || ''}
-              disabled={!meta}
-              onChange={(e) => updatePrefs({ country: e.target.value })}
-            >
-              {!meta && <option value="">Loading…</option>}
-              {countryOptions.map((c) => (
+            <select value={country} onChange={(e) => updatePrefs({ country: e.target.value })}>
+              {SORTED_COUNTRIES.map((c) => (
                 <option key={c} value={c}>{countryLabel(c)}</option>
               ))}
             </select>
           </label>
           <label className="field">
             <span>Language</span>
-            <select
-              value={language || ''}
-              disabled={!meta}
-              onChange={(e) => updatePrefs({ language: e.target.value })}
-            >
-              {!meta && <option value="">Loading…</option>}
-              {(meta?.languages || []).map((l) => (
+            <select value={language} onChange={(e) => updatePrefs({ language: e.target.value })}>
+              {OPTIONS.languages.map((l) => (
                 <option key={l} value={l}>{languageLabel(l)}</option>
               ))}
             </select>
           </label>
-          <button type="button" className="btn primary" onClick={() => load(false)} disabled={loading || !meta}>
+          <button type="button" className="btn primary" onClick={() => load(true)} disabled={loading}>
             {loading ? 'Delivering…' : 'Refresh'}
           </button>
           <ThemePicker prefs={{ ...prefs, theme: prefs.theme || DEFAULT_THEME }} onChange={updatePrefs} />
@@ -126,7 +114,7 @@ export default function App() {
       <div className="airmail-rule" aria-hidden="true" />
 
       <nav className="tabs" aria-label="Categories">
-        {(meta?.categories || FALLBACK_CATEGORIES).map((c) => (
+        {OPTIONS.categories.map((c) => (
           <button
             key={c}
             type="button"
@@ -140,28 +128,35 @@ export default function App() {
       </nav>
 
       <main>
-        {(error || metaError) && (
+        {slow && (
+          <p className="waking" role="status">
+            ✉️ The free server is waking up. The first load can take up to a minute; later ones are instant.
+          </p>
+        )}
+        {showingSaved && loading && !slow && (
+          <p className="waking" role="status">Showing your saved stories while we fetch the latest…</p>
+        )}
+
+        {error && (
           <div className="notice" role="alert">
             <p className="notice-stamp" aria-hidden="true">Return to sender</p>
-            <p><strong>We couldn't deliver the news.</strong> {error || metaError}</p>
-            <button type="button" className="btn" onClick={() => (metaError ? loadMeta() : load(false))}>
-              Try again
-            </button>
+            <p><strong>We couldn't deliver the news.</strong> {error}</p>
+            <button type="button" className="btn" onClick={() => load(false)}>Try again</button>
           </div>
         )}
 
-        {showSkeleton && !metaError && (
+        {loading && noArticles && !error && (
           <div className="grid" aria-busy="true" aria-label="Loading news">
             {Array.from({ length: 6 }).map((_, i) => <div key={i} className="card skeleton" />)}
           </div>
         )}
 
-        {meta && !loading && !error && articles.length === 0 && (
+        {!loading && !error && noArticles && (
           <p className="empty">No postcards for this category yet. Try Refresh, or another country.</p>
         )}
 
-        <div className={loading ? 'grid dimmed' : 'grid'}>
-          {articles.map((a) => <ArticleCard key={a.id} article={a} />)}
+        <div className={loading && !noArticles ? 'grid dimmed' : 'grid'}>
+          {articles.map((a, i) => <ArticleCard key={a.id} article={a} index={i} />)}
         </div>
       </main>
 

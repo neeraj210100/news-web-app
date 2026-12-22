@@ -40,6 +40,6 @@ public class AppConfig implements WebMvcConfigurer {
     /** Small pool so several articles are summarised in parallel. */
     @Bean(destroyMethod = "shutdown")
     public ExecutorService summaryExecutor() {
-        return Executors.newFixedThreadPool(4);
+        return Executors.newFixedThreadPool(6);
     }
 }

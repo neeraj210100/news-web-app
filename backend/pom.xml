@@ -13,13 +13,15 @@
 
   <groupId>com.example</groupId>
   <artifactId>news-backend</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
   <name>news-backend</name>
 
   <properties>
     <java.version>17</java.version>
   </properties>
 
+  <!-- Deliberately lean: no JPA/Hibernate, no JDBC driver, no actuator. Fewer beans and classes
+       = much faster cold start on Render's free tier. -->
   <dependencies>
     <dependency>
       <groupId>org.springframework.boot</groupId>
@@ -27,28 +29,12 @@
     </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-data-jpa</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-actuator</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-data-redis</artifactId>
     </dependency>
-
-    <!-- Local dev DB (file based) -->
+    <!-- In-process cache (first level in front of Redis) -->
     <dependency>
-      <groupId>com.h2database</groupId>
-      <artifactId>h2</artifactId>
-      <scope>runtime</scope>
-    </dependency>
-    <!-- Production DB -->
-    <dependency>
-      <groupId>org.postgresql</groupId>
-      <artifactId>postgresql</artifactId>
-      <scope>runtime</scope>
+      <groupId>com.github.ben-manes.caffeine</groupId>
+      <artifactId>caffeine</artifactId>
     </dependency>
 
     <dependency>
