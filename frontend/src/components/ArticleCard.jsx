@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { CATEGORY_STYLE } from '../lib/labels.js';
+import { useEffect, useRef, useState } from 'react';
+import { CATEGORY_STYLE, categoryLabel } from '../lib/labels.js';
+import { SpeakerIcon, StopIcon } from './icons.jsx';
 
 // Scripts where the handwriting font has glyphs; other scripts use a clean system font.
 const LATIN = new Set(['en', 'es', 'fr', 'de', 'it', 'pt', 'nl']);
@@ -29,14 +30,27 @@ function Postmark({ iso }) {
   );
 }
 
-export default function ArticleCard({ article, index = 0 }) {
+export default function ArticleCard({ article, index = 0, active = false, speakSupported = false, onListen }) {
   const [imgOk, setImgOk] = useState(Boolean(article.imageUrl));
+  const cardRef = useRef(null);
   const { title, summary, url, imageUrl, sourceName, publishedAt, aiProvider, category, language } = article;
   const style = CATEGORY_STYLE[category] || CATEGORY_STYLE.general;
   const handwritten = aiProvider !== 'fallback' && LATIN.has(language);
 
+  // Bring the card being read into view (keeps the page calm: only scrolls if it's off-screen).
+  useEffect(() => {
+    if (!active || !cardRef.current) return;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    cardRef.current.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+  }, [active]);
+
   return (
-    <article className="card">
+    <article
+      ref={cardRef}
+      className={`card${active ? ' speaking' : ''}`}
+      data-card-id={article.id}
+      aria-current={active ? 'true' : undefined}
+    >
       <div className="card-inner">
         <div className="photo">
           {imgOk ? (
@@ -55,17 +69,20 @@ export default function ArticleCard({ article, index = 0 }) {
           ) : (
             <div className="photo-fallback" aria-hidden="true">{style.emoji}</div>
           )}
+          <span className="category-chip">
+            <span aria-hidden="true">{style.emoji}</span> {categoryLabel(category || 'general')}
+          </span>
+          <div className="stamp" aria-hidden="true">
+            <span className="stamp-emoji">{style.emoji}</span>
+            <span className="stamp-label">{style.stamp}</span>
+          </div>
+          <Postmark iso={publishedAt} />
         </div>
-
-        <div className="stamp" aria-hidden="true">
-          <span className="stamp-emoji">{style.emoji}</span>
-          <span className="stamp-label">{style.stamp}</span>
-        </div>
-        <Postmark iso={publishedAt} />
 
         <div className="message">
           <div className="meta">
-            <span>From: {sourceName || 'Unknown'}</span>
+            <span className="source">{sourceName || 'Unknown'}</span>
+            <span className="meta-dot" aria-hidden="true" />
             <time dateTime={publishedAt || undefined} title={publishedAt ? new Date(publishedAt).toLocaleString() : ''}>
               {timeAgo(publishedAt)}
             </time>
@@ -76,9 +93,26 @@ export default function ArticleCard({ article, index = 0 }) {
               {summary}
             </p>
           )}
-          <div className="card-foot">
-            <a href={url} target="_blank" rel="noopener noreferrer">Read the full story →</a>
+        </div>
+
+        <div className="card-foot">
+          <a className="read-link" href={url} target="_blank" rel="noopener noreferrer">
+            Read full story <span aria-hidden="true">→</span>
+          </a>
+          <div className="foot-actions">
             {aiProvider && aiProvider !== 'fallback' && <span className="badge">✎ AI summary</span>}
+            {speakSupported && (
+              <button
+                type="button"
+                className={`icon-btn listen-card${active ? ' active' : ''}`}
+                onClick={() => onListen?.(article)}
+                aria-label={active ? 'Stop reading this postcard' : 'Listen to this postcard'}
+                aria-pressed={active}
+                title={active ? 'Stop' : 'Listen to this summary'}
+              >
+                {active ? <StopIcon size={16} /> : <SpeakerIcon size={16} />}
+              </button>
+            )}
           </div>
         </div>
       </div>

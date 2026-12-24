@@ -64,7 +64,9 @@ Provider support differs: NewsAPI filters by country only (language then only af
 
 ## UI
 
-- **Postcard design:** air-mail border, photo, perforated category stamp, postmark, summary on ruled paper. A missing/broken image falls back to a patterned card.
+- **Voiceover:** **Listen to headlines** reads the current page's headlines and summaries aloud (intro → each postcard → outro) in the selected language, using the browser's built-in SpeechSynthesis API — no key or server call. The postcard being read is highlighted and scrolled into view, a floating player shows progress with pause/resume/stop, and each postcard also has its own speaker button. Voices are matched by language from the system's installed voices; when none is installed the browser default is used and the player notes it. Switching category, country or language stops playback.
+- **Postcard design:** air-mail border, photo with category chip, perforated stamp, postmark, summary on ruled paper. A missing/broken image falls back to a patterned card. Layout is responsive; on desktop the newest postcard is featured and the rest sit in a modern auto-fill grid.
+- **Sticky category bar** with pill tabs and the voiceover button.
 - **Country and language dropdowns**, defaulted from the browser locale and remembered.
 - **Colours button:** six themes plus custom accent and background pickers, with automatic text-contrast. Saved in the browser.
 

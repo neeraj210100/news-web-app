@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchNews } from './api.js';
 import ArticleCard from './components/ArticleCard.jsx';
 import ThemePicker from './components/ThemePicker.jsx';
+import VoiceoverBar from './components/VoiceoverBar.jsx';
+import { SpeakerIcon, WaveIcon } from './components/icons.jsx';
 import {
   CATEGORY_STYLE, SORTED_COUNTRIES, categoryLabel, countryLabel, detectDefaults, languageLabel,
 } from './lib/labels.js';
@@ -9,6 +11,7 @@ import { OPTIONS } from './lib/options.js';
 import { usePrefs } from './lib/prefs.js';
 import { readSaved, writeSaved } from './lib/saved.js';
 import { DEFAULT_THEME, readableOn } from './lib/themes.js';
+import { useVoiceover } from './lib/voiceover.js';
 
 const SLOW_AFTER_MS = 5000;
 
@@ -76,7 +79,11 @@ export default function App() {
     return () => abortRef.current?.abort();
   }, [load, category, country, language]);
 
+  // ---- voiceover: reads the headlines on this page (or a single postcard) aloud ----
+  const editionKey = `${category}:${country}:${language}`;
+  const vo = useVoiceover({ language, country, articles, editionKey });
   const noArticles = articles.length === 0;
+  const canListen = vo.supported && !noArticles;
 
   return (
     <div className="app">
@@ -104,7 +111,12 @@ export default function App() {
               ))}
             </select>
           </label>
-          <button type="button" className="btn primary" onClick={() => load(true)} disabled={loading}>
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => { vo.stop(); load(true); }}
+            disabled={loading}
+          >
             {loading ? 'Delivering…' : 'Refresh'}
           </button>
           <ThemePicker prefs={{ ...prefs, theme: prefs.theme || DEFAULT_THEME }} onChange={updatePrefs} />
@@ -113,19 +125,48 @@ export default function App() {
 
       <div className="airmail-rule" aria-hidden="true" />
 
-      <nav className="tabs" aria-label="Categories">
-        {OPTIONS.categories.map((c) => (
-          <button
-            key={c}
-            type="button"
-            className={c === category ? 'tab active' : 'tab'}
-            aria-pressed={c === category}
-            onClick={() => setCategory(c)}
-          >
-            <span aria-hidden="true">{(CATEGORY_STYLE[c] || CATEGORY_STYLE.general).emoji}</span> {categoryLabel(c)}
-          </button>
-        ))}
-      </nav>
+      <div className="subnav">
+        <nav className="tabs" aria-label="Categories">
+          {OPTIONS.categories.map((c) => (
+            <button
+              key={c}
+              type="button"
+              className={c === category ? 'tab active' : 'tab'}
+              aria-pressed={c === category}
+              onClick={() => setCategory(c)}
+            >
+              <span aria-hidden="true">{(CATEGORY_STYLE[c] || CATEGORY_STYLE.general).emoji}</span> {categoryLabel(c)}
+            </button>
+          ))}
+        </nav>
+
+        <button
+          type="button"
+          className={`btn listen-btn${vo.pageActive ? ' active' : ''}`}
+          onClick={vo.togglePage}
+          disabled={!canListen}
+          aria-pressed={vo.pageActive}
+          title={
+            !vo.supported
+              ? 'Voiceover is not supported in this browser'
+              : noArticles
+                ? 'No headlines to read yet'
+                : 'Hear the headlines on this page read aloud in the selected language'
+          }
+        >
+          {vo.pageActive ? (
+            <>
+              {vo.paused ? <SpeakerIcon /> : <WaveIcon />}
+              <span>{vo.paused ? 'Resume' : 'Stop listening'}</span>
+            </>
+          ) : (
+            <>
+              <SpeakerIcon />
+              <span>Listen to headlines</span>
+            </>
+          )}
+        </button>
+      </div>
 
       <main>
         {slow && (
@@ -156,13 +197,24 @@ export default function App() {
         )}
 
         <div className={loading && !noArticles ? 'grid dimmed' : 'grid'}>
-          {articles.map((a, i) => <ArticleCard key={a.id} article={a} index={i} />)}
+          {articles.map((a, i) => (
+            <ArticleCard
+              key={a.id}
+              article={a}
+              index={i}
+              active={vo.activeId === a.id}
+              speakSupported={vo.supported}
+              onListen={vo.toggleArticle}
+            />
+          ))}
         </div>
       </main>
 
       <footer className="footer">
         Summaries are AI-generated and may contain mistakes. Open the full story for the details.
       </footer>
+
+      <VoiceoverBar vo={vo} language={language} />
     </div>
   );
 }
