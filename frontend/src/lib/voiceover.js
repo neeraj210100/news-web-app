@@ -94,6 +94,11 @@ function localizedCountryName(code, lang) {
 
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
+/** What the voice reads for one postcard: headline title only (no summary) — page mode reads titles. */
+export function articleTitleText(article) {
+  return clean(article?.title) || '';
+}
+
 /** What the voice reads for one postcard: headline first, then its short summary. */
 export function articleSpeechText(article) {
   const title = clean(article?.title);
@@ -102,12 +107,13 @@ export function articleSpeechText(article) {
   return summary ? `${title}. ${summary}` : `${title}.`;
 }
 
-/** Intro + per-article lines + outro for the page, all in the edition's language. */
+/** Intro + per-article lines + outro for the page, all in the edition's language.
+ *  Page mode reads the headline titles only — summaries stay silent until a card is opened. */
 export function buildPageScript({ articles, language, country }) {
   const strings = VOICE_TEXT[language] || VOICE_TEXT.en;
   const countryName = localizedCountryName(country, language);
   const items = (articles || [])
-    .map((a) => ({ id: a.id, text: articleSpeechText(a) }))
+    .map((a) => ({ id: a.id, text: articleTitleText(a) }))
     .filter((i) => i.text);
 
   if (!items.length) {
@@ -144,7 +150,7 @@ function supportedNow() {
 
 /**
  * Voiceover controller for the current edition.
- * - page mode: speaks intro → each postcard → outro, highlighting whichever card is being read.
+ * - page mode: speaks intro → each postcard's headline title → outro, highlighting whichever card is being read.
  * - card mode: speaks one postcard's headline + summary.
  */
 export function useVoiceover({ language, country, articles, editionKey }) {

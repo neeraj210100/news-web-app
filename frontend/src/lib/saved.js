@@ -14,6 +14,9 @@ export function readSaved(category, country, language) {
 }
 
 export function writeSaved(category, country, language, articles) {
+  // Never persist an empty edition — an empty upstream result must not be cached
+  // as the user's saved edition, or the next visit will immediately show "No postcards …".
+  if (!articles || !articles.length) return;
   try {
     localStorage.setItem(
       `${PREFIX}${category}:${country}:${language}`,

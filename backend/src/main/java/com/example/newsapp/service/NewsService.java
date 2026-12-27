@@ -161,6 +161,9 @@ public class NewsService {
             }
 
             EditionStore store = cache.getStore(storeKey).orElse(null);
+            // An empty edition is never a valid answer: treat it as missing so every request retries
+            // the news API instead of serving (and re-pinning) an empty store for its whole TTL.
+            if (store != null && store.articles().isEmpty()) store = null;
             boolean degraded = false;
             boolean stale = refresh || store == null || store.fetchedAt().plus(freshFor).isBefore(Instant.now());
             if (stale) {

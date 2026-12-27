@@ -17,6 +17,17 @@ function json(body, status) {
   });
 }
 
+/** True when the upstream news API returned 200 with zero articles for this edition. */
+function emptyNewsResponse(buffer) {
+  try {
+    const root = JSON.parse(new TextDecoder().decode(buffer));
+    const articles = root?.articles ?? root?.results; // NewsAPI/GNews use "articles", NewsData uses "results"
+    return Array.isArray(articles) && articles.length === 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function onRequestGet({ request, env, waitUntil }) {
   if (!env.BACKEND_URL) {
     return json({ error: 'BACKEND_URL is not set on this Cloudflare Pages project.' }, 500);
@@ -56,8 +67,17 @@ export async function onRequestGet({ request, env, waitUntil }) {
     'X-Cache': upstream.headers.get('X-Cache') || '',
   });
 
-  if (cacheable && upstream.ok) {
-    const body = await upstream.arrayBuffer();
+  // An empty edition must never be cached (edge or browser), otherwise a transient upstream
+  // empty response sticks for the whole TTL and the UI keeps saying "No postcards …".
+  let body;
+  try {
+    body = await upstream.arrayBuffer();
+  } catch {
+    body = new ArrayBuffer(0);
+  }
+  const isEmpty = emptyNewsResponse(body);
+
+  if (cacheable && upstream.ok && !isEmpty) {
     // copy stored at the edge (long TTL) …
     const stored = new Response(body, {
       status: 200,
@@ -72,6 +92,8 @@ export async function onRequestGet({ request, env, waitUntil }) {
     return new Response(body, { status: 200, headers });
   }
 
+  // Empty (and non-200) responses are never cached: browsers must re-fetch on the next request.
   headers.set('Cache-Control', 'no-store');
-  return new Response(upstream.body, { status: upstream.status, headers });
+  if (isEmpty) headers.set('X-Empty', 'true');
+  return new Response(body, { status: upstream.status, headers });
 }

@@ -52,9 +52,17 @@ export default function App() {
       const slowTimer = setTimeout(() => setSlow(true), SLOW_AFTER_MS);
       try {
         const data = await fetchNews({ category, country, language, refresh }, ctrl.signal);
-        setArticles(data);
-        setShowingSaved(false);
-        writeSaved(category, country, language, data);
+        // An empty upstream result must not wipe the stories we already saved for this edition:
+        // keep showing them (the empty result is retried on the next load/Refresh).
+        const saved = readSaved(category, country, language);
+        if (data.length === 0 && saved && saved.length > 0) {
+          setArticles(saved);
+          setShowingSaved(true);
+        } else {
+          setArticles(data);
+          setShowingSaved(false);
+          writeSaved(category, country, language, data);
+        }
       } catch (e) {
         if (e.name === 'AbortError') return;
         setError(e.message);

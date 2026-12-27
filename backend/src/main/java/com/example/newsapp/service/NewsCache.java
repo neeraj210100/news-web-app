@@ -140,6 +140,9 @@ public class NewsCache {
     }
 
     public void putStore(String key, EditionStore store) {
+        // Like putResponse: never persist an empty edition, or a transiently empty news API result
+        // would be pinned for the whole STORE_HOURS / CACHE_MINUTES window.
+        if (store.articles().isEmpty()) return;
         localStores.put(key, store);
         try {
             String json = mapper.writeValueAsString(store);

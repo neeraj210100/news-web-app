@@ -45,9 +45,12 @@ class NewsFlowTest {
                 public String keyHint() { return "n/a"; }
                 public List<RawArticle> fetchTopHeadlines(String category, String country, String language, int limit) {
                     newsCalls.incrementAndGet();
-                    return List.of(
-                            new RawArticle("https://ex.com/1", "First", "Desc one", "Body one", "Ex", "A", "https://ex.com/1.jpg", Instant.parse("2026-01-02T00:00:00Z")),
-                            new RawArticle("https://ex.com/2", "Second", "Desc two", null, "Ex", null, null, Instant.parse("2026-01-01T00:00:00Z")));
+                    // Brazil yields nothing from this fake provider, so the edition stays empty.
+                    return country.equals("br")
+                            ? List.of()
+                            : List.of(
+                                    new RawArticle("https://ex.com/1", "First", "Desc one", "Body one", "Ex", "A", "https://ex.com/1.jpg", Instant.parse("2026-01-02T00:00:00Z")),
+                                    new RawArticle("https://ex.com/2", "Second", "Desc two", null, "Ex", null, null, Instant.parse("2026-01-01T00:00:00Z")));
                 }
             };
         }
@@ -112,6 +115,27 @@ class NewsFlowTest {
                 .andExpect(jsonPath("$[0].country").value("us"));
         assertEquals(3, newsCalls.get());
         assertEquals(4, aiCalls.get());
+    }
+
+        @Test
+    void emptyEditionIsRetriedAndNeverPinned() throws Exception {
+        // Brazil with the fake provider returns zero articles; the empty edition must not be pinned.
+        int before = newsCalls.get();
+
+        // First request: provider runs, returns empty, response cache miss, X-Cache=MISS
+        mvc.perform(get("/api/news?category=technology&country=br&language=en"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Cache", "MISS"))
+                .andExpect(jsonPath("$.length()").value(0));
+
+        // Second identical request: the empty edition must never be cached (neither response nor
+        // edition store), so the provider runs again and returns empty again.
+        mvc.perform(get("/api/news?category=technology&country=br&language=en"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Cache", "MISS"))
+                .andExpect(jsonPath("$.length()").value(0));
+
+        assertEquals(before + 2, newsCalls.get());
     }
 
     @Test
